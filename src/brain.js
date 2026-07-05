@@ -1,0 +1,189 @@
+import Anthropic from '@anthropic-ai/sdk';
+import { GoogleGenerativeAI } from '@google/generative-ai';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { config } from './config.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const TEMPLATE = readFileSync(join(__dirname, '..', 'prompts', 'system-prompt.md'), 'utf8')
+  .split('\n---\n').slice(1).join('\n---\n').trim();
+
+function fill(str, vars) {
+  return str.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? '').toString());
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Retries transient provider errors (503 overloaded, 429 rate limit, network blips)
+// with short backoff. Does NOT retry real errors (bad key, invalid request, etc).
+async function withRetry(fn, { attempts = 4, baseMs = 1500 } = {}) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e?.message || '');
+      // Daily free-tier quota won't recover in seconds — fail fast so the model
+      // fallback chain moves on instead of burning retries.
+      if (/PerDay|free_tier|quota/i.test(msg) && /429|quota/i.test(msg)) throw e;
+      const transient = /503|overloaded|429|too many requests|fetch failed|ECONNRESET|ETIMEDOUT/i.test(msg);
+      if (!transient || i === attempts - 1) throw e;
+      const delay = baseMs * 2 ** i + Math.random() * 500;
+      console.warn(`[brain] transient error (attempt ${i + 1}/${attempts}), retrying in ${Math.round(delay)}ms: ${msg.slice(0, 120)}`);
+      await sleep(delay);
+    }
+  }
+  throw lastErr;
+}
+
+// The structured decision we want back (shared JSON schema for both providers).
+const DECISION_SCHEMA = {
+  messages: { type: 'array', items: { type: 'string' },
+    description: '1-2 short messages to send in order. Usually one; occasionally two for a natural texting feel.' },
+  known_name: { type: 'string', description: "The fan's real name if known/just learned, else empty." },
+  start_progression_id: { type: 'string', description: 'Id of a progression to BEGIN now, or empty. Only when timing is right.' },
+  offer_next_ppv: { type: 'boolean', description: 'True only if fan is clearly interested, PPV available, and it feels natural now.' },
+  fan_declined_ppv: { type: 'boolean', description: 'True ONLY if the fan clearly refused to BUY a PAID offer (e.g. "too expensive", "can\'t afford", "no thanks", "not paying"). NOT for free content, NOT for enthusiasm, teasing, or being playful. When unsure, false.' },
+  fan_requesting_content: { type: 'boolean', description: 'True if the fan is explicitly asking for more content right now ("send me something", "got videos?", "show me more"). False otherwise.' },
+  ppv_price_adjust_pct: { type: 'integer', description: 'When offering a PAID step, a slight price nudge as a percent (negative = small discount for a hesitant/price-sensitive fan, positive = for an eager big spender). 0 = use the set price. Kept small (the system clamps it). Ignored for free steps.' },
+  interest_level: { type: 'integer', description: '0-10, how warm this fan is toward buying right now.' },
+  relationship_stage: { type: 'string', enum: ['new', 'warming', 'engaged', 'loyal'] },
+  updated_interests: { type: 'string', description: 'What this fan is into (topics/kinks/hobbies).' },
+  updated_summary: { type: 'string', description: 'Refreshed rolling memory: name, pet name, likes, how they like to be talked to.' },
+  new_facts: { type: 'array', items: { type: 'string' },
+    description: 'NEW durable facts to remember forever (pets, job, birthday, promises). Empty if none.' },
+};
+
+function buildSystem(ctx) {
+  const history = ctx.history
+    .map((m) => {
+      const who = m.role === 'fan' ? (ctx.fan.display_name || 'Fan')
+        : m.role === 'creator' ? 'You(human)' : ctx.bot_name;
+      return `${who}: ${m.content}`;
+    })
+    .join('\n');
+
+  const progList = (ctx.availableProgressions || [])
+    .map((p) => `- id ${p.id} · "${p.name}" (tier: ${p.tier}${p.completed ? ', already completed' : ''})`)
+    .join('\n') || '(none available)';
+  const thinkingNote = ctx.thinking_mode
+    ? 'THINKING MODE is on: you decide if/when to start one of these based on rapport, engagement, and spending. Do not start one too early — build the relationship first unless they are asking for content.'
+    : 'You only progress the fan through their currently-assigned progression; do not start a new one on your own.';
+
+  return fill(TEMPLATE, {
+    bot_name: ctx.bot_name,
+    persona: ctx.persona,
+    style_guide: ctx.style_guide || '(use the persona voice)',
+    facts: ctx.facts || '(none)',
+    emoji_frequency: ctx.emoji_frequency || 10,
+    known_name: ctx.fan.known_name || 'unknown',
+    display_name: ctx.fan.display_name || 'there',
+    relationship_stage: ctx.fan.relationship_stage,
+    interests: ctx.fan.interests || '(unknown so far)',
+    total_spend: ((ctx.fan.total_spend_cents || 0) / 100).toFixed(2),
+    summary: ctx.fan.summary || '(nothing yet)',
+    key_facts: ctx.fan.key_facts || '(none recorded yet)',
+    history: history || '(no prior messages)',
+    recent_bot_lines: ctx.history.filter((m) => m.role === 'bot').slice(-6).map((m) => `- ${m.content}`).join('\n') || '(none yet)',
+    storyline_name: ctx.storyline?.name || '(none)',
+    storyline_description: ctx.storyline?.description || '',
+    current_step: ctx.fan.current_step || 0,
+    total_steps: ctx.steps?.length || 0,
+    next_step_teaser: ctx.nextStep?.teaser || '(no further steps)',
+    next_step_price: ctx.nextStep ? (ctx.nextStep.price_cents === 0 ? 'free' : `$${(ctx.nextStep.price_cents / 100).toFixed(2)}`) : 'n/a',
+    next_step_notes: ctx.nextStep?.notes || '',
+    ppv_availability: ctx.ppv_availability || 'PPV offers are allowed if the moment is right.',
+    available_progressions: progList,
+    thinking_mode_note: thinkingNote,
+  });
+}
+
+// ---------- provider: Anthropic (Claude) ----------
+async function decideAnthropic(system) {
+  const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
+  const tool = {
+    name: 'respond',
+    description: 'Reply to the fan and report your read on the conversation.',
+    input_schema: { type: 'object', properties: DECISION_SCHEMA, required: Object.keys(DECISION_SCHEMA) },
+  };
+  const res = await withRetry(() => anthropic.messages.create({
+    model: config.anthropic.model,
+    max_tokens: 1024,
+    system,
+    tools: [tool],
+    tool_choice: { type: 'tool', name: 'respond' },
+    messages: [{ role: 'user', content: 'Continue the conversation now based on everything above.' }],
+  }));
+  const toolUse = res.content.find((c) => c.type === 'tool_use');
+  if (!toolUse) throw new Error('Claude returned no structured response');
+  return toolUse.input;
+}
+
+// ---------- provider: Gemini Flash (default, cheap+fast) ----------
+async function decideGemini(system) {
+  const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
+  const generationConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: { type: 'object', properties: DECISION_SCHEMA, required: Object.keys(DECISION_SCHEMA) },
+  };
+  // Try the primary model (with retries), then fall back to the next model if it's
+  // overloaded/rate-limited — so one model being down doesn't stop the bot.
+  const models = [config.gemini.model, ...config.gemini.fallbackModels]
+    .filter((v, i, a) => v && a.indexOf(v) === i);
+  let lastErr;
+  for (const modelName of models) {
+    try {
+      const model = genAI.getGenerativeModel({ model: modelName, systemInstruction: system, generationConfig });
+      const res = await withRetry(() => model.generateContent('Continue the conversation now based on everything above.'));
+      if (modelName !== config.gemini.model) console.warn(`[brain] used fallback model ${modelName}`);
+      return JSON.parse(res.response.text());
+    } catch (e) {
+      lastErr = e;
+      console.warn(`[brain] model ${modelName} failed: ${String(e?.message || '').slice(0, 100)}`);
+    }
+  }
+  throw lastErr;
+}
+
+/** Returns a normalized decision. `messages` is always an array of non-empty strings. */
+export async function decide(ctx) {
+  const system = buildSystem(ctx);
+  const raw = config.llmProvider === 'anthropic' ? await decideAnthropic(system) : await decideGemini(system);
+
+  // Normalize: tolerate a single `reply` string, ensure a clean messages array.
+  let messages = Array.isArray(raw.messages) ? raw.messages : (raw.reply ? [raw.reply] : []);
+  messages = messages.map((m) => (m || '').toString().trim()).filter(Boolean).slice(0, 2);
+  return { ...raw, messages };
+}
+
+/**
+ * TRAINING: distill the creator's voice from pasted past chats into a style guide.
+ * Uses Gemini by default (no extra provider needed); falls back to Claude if
+ * LLM_PROVIDER=anthropic.
+ */
+export async function trainVoice(pastChatsText) {
+  const prompt =
+    'Below are real past chat messages written by a content creator to her fans. ' +
+    'Analyze ONLY how she writes and produce a tight STYLE GUIDE another writer could follow ' +
+    'to sound exactly like her: tone, typical message length, capitalization, punctuation, ' +
+    'emoji habits, pet names she uses, signature phrases, how she flirts, how she handles selling. ' +
+    'Output the style guide only, as concise bullet points.\n\n=== PAST CHATS ===\n' +
+    pastChatsText.slice(0, 100_000);
+
+  if (config.llmProvider === 'anthropic') {
+    const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
+    const res = await anthropic.messages.create({
+      model: config.anthropic.model,
+      max_tokens: 1500,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    return res.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  }
+
+  const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
+  const model = genAI.getGenerativeModel({ model: config.gemini.model });
+  const res = await withRetry(() => model.generateContent(prompt));
+  return res.response.text().trim();
+}

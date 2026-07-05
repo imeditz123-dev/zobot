@@ -1,0 +1,937 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Fanvue AI Studio</title>
+<style>
+  :root{
+    --bg:#0b0d12; --panel:#12151d; --panel2:#1a1f2b; --line:#252c3b;
+    --text:#e8edf4; --muted:#8a94a6; --accent:#7c5cff; --accent2:#b18cff;
+    --bot:#34d399; --human:#f59e0b; --fan:#60a5fa; --danger:#ef4444;
+    --radius:14px;
+  }
+  *{box-sizing:border-box} html,body{height:100%}
+  body{margin:0;font:14px/1.55 'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);display:flex}
+
+  /* ---------- sidebar ---------- */
+  aside{width:230px;min-width:230px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 12px;gap:4px}
+  .brand{display:flex;align-items:center;gap:10px;padding:6px 10px 18px}
+  .brand .logo{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-size:18px}
+  .brand b{font-size:15px} .brand small{display:block;color:var(--muted);font-size:11px}
+  aside button.nav{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:none;color:var(--muted);padding:10px 12px;border-radius:10px;cursor:pointer;font-size:13.5px}
+  aside button.nav:hover{background:var(--panel2);color:var(--text)}
+  aside button.nav.active{background:linear-gradient(90deg,rgba(124,92,255,.18),transparent);color:#fff;border-left:2px solid var(--accent)}
+  .sidefoot{margin-top:auto;padding:10px 12px;font-size:11px;color:var(--muted)}
+
+  /* ---------- main ---------- */
+  main{flex:1;display:flex;flex-direction:column;min-width:0}
+  header{display:flex;align-items:center;gap:12px;padding:14px 24px;border-bottom:1px solid var(--line);background:rgba(18,21,29,.7);backdrop-filter:blur(6px)}
+  header h2{margin:0;font-size:16px}
+  .content{padding:22px 24px;overflow:auto;flex:1}
+  .page{display:none;max-width:1150px;margin:0 auto} .page.active{display:block}
+
+  .pill{font-size:11.5px;padding:4px 11px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+  .pill.on{color:#052e1c;background:var(--bot);border-color:var(--bot);font-weight:700}
+  .pill.off{color:#fff;background:#5b1c26;border-color:#7c2734}
+  .pill.violet{color:#fff;background:var(--accent);border-color:var(--accent)}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:16px}
+  .card h3{margin:0 0 6px;font-size:15px} .card .sub{color:var(--muted);font-size:12.5px;margin-bottom:12px}
+  .grid{display:grid;gap:14px} .g2{grid-template-columns:1fr 1fr} .g3{grid-template-columns:1fr 1fr 1fr}
+  @media(max-width:900px){.g2,.g3{grid-template-columns:1fr}}
+
+  label{display:block;font-size:11.5px;color:var(--muted);margin:10px 0 4px;text-transform:uppercase;letter-spacing:.05em}
+  input,select,textarea{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:9px 11px;font:inherit}
+  textarea{min-height:90px;resize:vertical}
+  input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
+  button.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:none;color:#fff;font-weight:600;padding:10px 16px;border-radius:9px;cursor:pointer}
+  button.primary:disabled{opacity:.45;cursor:not-allowed}
+  button.ghost{background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:9px 13px;border-radius:9px;cursor:pointer}
+  button.danger{background:none;border:1px solid var(--danger);color:var(--danger);padding:7px 11px;border-radius:9px;cursor:pointer;font-size:12px}
+  .statusline{font-size:12.5px;color:var(--muted);margin-top:8px}
+  .ok{color:var(--bot)} .warn{color:var(--human)} .err{color:var(--danger)}
+
+  /* stats */
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px}
+  .stat .n{font-size:26px;font-weight:700;background:linear-gradient(135deg,var(--accent2),#fff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .stat .l{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+
+  /* feed + chat bubbles */
+  #feed,#testLog{max-height:60vh;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px}
+  .msg{padding:9px 13px;border-radius:11px;background:var(--panel2);border-left:3px solid var(--line);max-width:100%}
+  .msg .tag{font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.06em}
+  .msg.bot{border-left-color:var(--bot)} .msg.bot .tag{color:var(--bot)}
+  .msg.creator{border-left-color:var(--human)} .msg.creator .tag{color:var(--human)}
+  .msg.fan{border-left-color:var(--fan)} .msg.fan .tag{color:var(--fan)}
+  .msg .who{color:var(--muted);font-size:12px;margin-left:6px} .msg .time{float:right;color:var(--muted);font-size:11px}
+  .legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin-bottom:10px;align-items:center}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+
+  /* ---------- chat inbox ---------- */
+  .inbox{display:grid;grid-template-columns:320px 1fr;gap:14px;height:calc(100vh - 190px);min-height:420px}
+  .inbox-list{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow-y:auto}
+  .chatrow{display:flex;gap:10px;align-items:center;padding:11px 13px;border-bottom:1px solid var(--line);cursor:pointer}
+  .chatrow:hover{background:var(--panel2)} .chatrow.sel{background:var(--panel2);border-left:3px solid var(--accent)}
+  .chatrow .av{width:38px;height:38px;min-width:38px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-weight:700;color:#fff;font-size:15px}
+  .chatrow .mid{flex:1;min-width:0}
+  .chatrow .nm{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px}
+  .chatrow .last{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .chatrow .last .lbl{font-weight:700}
+  .chatrow .act{color:var(--accent2);font-size:11.5px;font-weight:700;display:none}
+  .cbubble.actbubble{background:rgba(124,92,255,.18);border:1px solid var(--accent);color:var(--accent2)}
+  .cbubble.actbubble .actcnt{font-variant-numeric:tabular-nums;background:var(--accent);color:#fff;padding:1px 8px;border-radius:999px;margin-left:6px;font-weight:800}
+  @keyframes blink{50%{opacity:.4}} .actbubble .dots{animation:blink 1s infinite}
+  .chatrow .last .lbl.bot{color:var(--bot)} .chatrow .last .lbl.creator{color:var(--human)}
+  .chatrow .rt{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+  .chatrow .tm{color:var(--muted);font-size:10.5px;white-space:nowrap}
+  .dotbot{width:8px;height:8px;border-radius:50%;background:#3a4557}
+  .dotbot.on{background:var(--bot);box-shadow:0 0 0 2px rgba(52,211,153,.25)}
+  /* thread */
+  .inbox-thread{display:flex;flex-direction:column;padding:0;overflow:hidden}
+  .thread-empty{margin:auto;color:var(--muted)}
+  .thread-head{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .thread-head .nm{font-weight:700}
+  .thread-head .meta{color:var(--muted);font-size:12px}
+  .thread-head .actions{margin-left:auto;display:flex;gap:8px;align-items:center}
+  .toggle{display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;color:var(--muted);user-select:none}
+  .switch{width:38px;height:21px;border-radius:999px;background:#3a4557;position:relative;transition:background .15s}
+  .switch::after{content:'';position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;transition:left .15s}
+  .switch.on{background:var(--bot)} .switch.on::after{left:19px}
+  .thread-body{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
+  .thread-foot{padding:10px 14px;border-top:1px solid var(--line);display:flex;gap:10px;flex-wrap:wrap;font-size:12px}
+  .cbubble{max-width:72%;padding:9px 13px;border-radius:15px;font-size:13.5px;line-height:1.4;position:relative}
+  .cbubble .who{font-size:9.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;opacity:.8;margin-bottom:2px}
+  .cbubble.fan{align-self:flex-start;background:var(--panel2);border:1px solid var(--line);border-bottom-left-radius:4px}
+  .cbubble.bot{align-self:flex-end;background:linear-gradient(135deg,#1f7a54,#2f9e6b);color:#fff;border-bottom-right-radius:4px}
+  .cbubble.bot .who{color:#c8f5e0}
+  .cbubble.creator{align-self:flex-end;background:linear-gradient(135deg,#a86420,#c07c2c);color:#fff;border-bottom-right-radius:4px}
+  .cbubble .tm{font-size:10px;opacity:.7;margin-top:3px;text-align:right}
+  @media(max-width:760px){.inbox{grid-template-columns:1fr}}
+
+  /* test chat bubbles */
+  .bubble{max-width:75%;padding:10px 14px;border-radius:16px;font-size:13.5px}
+  .bubble.me{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+  .bubble.ai{align-self:flex-start;background:var(--panel2);border:1px solid var(--line);border-bottom-left-radius:4px}
+  .bubble.ppv{align-self:flex-start;background:linear-gradient(135deg,#2b2140,#1a1f2b);border:1px solid var(--accent);border-radius:14px}
+  .bubble.sys{align-self:center;background:none;color:var(--muted);font-size:11.5px}
+
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}
+  tr.rowbtn{cursor:pointer} tr.rowbtn:hover,tr.sel{background:var(--panel2)}
+  small{color:var(--muted)}
+  .tierbadge{font-size:10.5px;padding:2px 9px;border-radius:999px;font-weight:700;text-transform:uppercase}
+  .tier-new{background:#0e3a5c;color:#7dd3fc} .tier-experienced{background:#3b2a10;color:#fbbf24} .tier-vip{background:#3b1039;color:#f0abfc}
+  .mediaGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+  .mediaItem{position:relative;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:8px;font-size:12px;overflow:hidden}
+  .mediaItem .thumb{position:relative;width:100%;height:120px;border-radius:8px;overflow:hidden;background:#0a0c11;margin-bottom:8px}
+  .mediaItem .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .mediaItem .ph{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--muted);font-size:30px}
+  .mediaItem .ph small{font-size:10.5px}
+  .mediaItem .play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;color:#fff;text-shadow:0 2px 8px #000;pointer-events:none}
+  .mediaItem .badge{position:absolute;top:6px;left:6px;background:rgba(0,0,0,.7);color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:6px;text-transform:uppercase;letter-spacing:.04em}
+  .mediaItem .dur{position:absolute;bottom:6px;right:6px;background:rgba(0,0,0,.75);color:#fff;font-size:10.5px;padding:1px 6px;border-radius:5px}
+  .mediaItem .ttl{font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mediaItem .fld{color:var(--muted);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:5px}
+  .mediaItem .desc{color:var(--muted);font-size:11px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin:4px 0}
+  .mediaItem .chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+  .mediaItem .chip{background:var(--line);color:var(--muted);font-size:9.5px;padding:2px 6px;border-radius:5px}
+  .mediaItem .nsfw{position:absolute;top:6px;right:6px;background:#7c1d2b;color:#fff;font-size:9.5px;font-weight:700;padding:2px 6px;border-radius:6px;letter-spacing:.03em}
+  .mediaItem.selected .nsfw{right:32px}
+  .mediaItem.selectable{cursor:pointer;transition:transform .1s} .mediaItem.selectable:hover{transform:translateY(-2px)}
+  .mediaItem.selected{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+  .mediaItem.selected::after{content:'✓';position:absolute;top:6px;right:6px;width:22px;height:22px;background:var(--accent);color:#fff;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800}
+  .steprow{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px}
+
+  /* sync progress bar */
+  .pbar{height:8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);overflow:hidden;margin-top:8px;display:none}
+  .pbar.on{display:block}
+  .pbar .pfill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .5s ease}
+  /* indeterminate mode (only while counting the total) */
+  .pbar.indet .pfill{width:40% !important;animation:slide 1.2s ease-in-out infinite}
+  @keyframes slide{0%{margin-left:-40%}100%{margin-left:100%}}
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand"><div class="logo">🤖</div><div><b id="sbBotName">Bot</b><small>Fanvue AI Studio</small></div></div>
+  <button class="nav active" data-page="overview">📊 Overview</button>
+  <button class="nav" data-page="feed">💬 Live Feed</button>
+  <button class="nav" data-page="fans">👥 Fans</button>
+  <button class="nav" data-page="vault">🗂️ Vault</button>
+  <button class="nav" data-page="prog">🎬 Progressions</button>
+  <button class="nav" data-page="train">🧠 Training</button>
+  <button class="nav" data-page="test">🧪 Test Chat</button>
+  <button class="nav" data-page="settings">⚙️ Settings</button>
+  <div class="sidefoot">All data stays in your Supabase.<br>Bot only sends when <b>LIVE</b>.</div>
+</aside>
+<main>
+  <header>
+    <h2 id="pageTitle">Overview</h2>
+    <span id="masterPill" class="pill">…</span>
+    <span id="modePill" class="pill"></span>
+    <span id="connPill" class="pill">checking…</span>
+    <span id="heartbeatPill" class="pill" title="Is the bot process actually running?">bot: …</span>
+    <span style="margin-left:auto"></span>
+    <button class="primary" id="masterToggle">…</button>
+  </header>
+  <div class="content">
+
+  <!-- ============ OVERVIEW ============ -->
+  <section class="page active" id="page-overview">
+    <div class="grid g3" style="margin-bottom:16px">
+      <div class="stat"><div class="n" id="statFans">–</div><div class="l">Fans</div></div>
+      <div class="stat"><div class="n" id="statMsgs">–</div><div class="l">Messages synced</div></div>
+      <div class="stat"><div class="n" id="statVault">–</div><div class="l">Vault items</div></div>
+    </div>
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px">
+          <h3 style="margin:0">🆕 Auto-talk to new subscribers</h3>
+          <div class="sub" style="margin:4px 0 0">When ON, the bot automatically handles everyone who NEW-subscribes to your Fanvue — your existing chats are left untouched. (Still needs the master switch ON.)</div>
+        </div>
+        <span class="toggle" id="newSubToggle" style="font-size:13px"><span id="newSubLabel">off</span> <span class="switch" id="newSubSwitch"></span></span>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Fanvue connection</h3>
+      <div class="sub" id="connMsg">Connect your account, then sync. Synced data is saved permanently — you never need to re-sync unless you want new messages.</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <a id="connectBtn" href="/api/oauth/login" style="text-decoration:none"><button class="primary">Connect Fanvue</button></a>
+        <button id="disconnectBtn" class="ghost hidden" style="display:none">Disconnect</button>
+        <button id="syncBtn" class="primary" disabled>⟳ Sync messages</button>
+        <button id="vaultSyncBtn" class="primary" disabled>🗂️ Sync vault</button>
+      </div>
+      <div class="statusline">✓ Already-sent & purchased PPV is detected automatically on every message sync — the bot picks up exactly where each fan left off and never re-sends content you already sent them.</div>
+      <div class="statusline" id="syncProgress"></div>
+      <div class="pbar" id="syncBar"><div class="pfill"></div></div>
+      <div class="statusline" id="vaultProgress"></div>
+      <div class="pbar" id="vaultBar"><div class="pfill"></div></div>
+      <div class="statusline">Last message sync: <b id="lastSynced">never</b> · Last vault sync: <b id="lastVaultSynced">never</b> · Trained: <b id="trainedAt">not yet</b></div>
+    </div>
+    <div class="card">
+      <h3>Getting live — checklist</h3>
+      <div class="sub">Do these in order, then flip the master switch.</div>
+      <ol style="margin:0;padding-left:20px;line-height:2">
+        <li>Connect Fanvue ✚ Sync messages ✚ Sync vault</li>
+        <li>Set up <b>Progressions</b> (your PPV content stages)</li>
+        <li><b>Training</b> → Analyze → review/edit → Train bot</li>
+        <li>Rehearse in <b>Test Chat</b> until it sounds exactly like you</li>
+        <li>Enable 1–2 test fans in <b>Fans</b> (whitelist mode), then go LIVE</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ============ LIVE FEED ============ -->
+  <section class="page" id="page-feed">
+    <div class="card">
+      <div class="legend">
+        <span><span class="dot" style="background:var(--fan)"></span>Fan</span>
+        <span><span class="dot" style="background:var(--bot)"></span>Bot (AI)</span>
+        <span><span class="dot" style="background:var(--human)"></span>You (human)</span>
+        <span id="connState" style="margin-left:auto">connecting…</span>
+      </div>
+      <div id="feed"></div>
+    </div>
+  </section>
+
+  <!-- ============ FANS (chat inbox) ============ -->
+  <section class="page" id="page-fans">
+    <div class="sub" style="margin-bottom:10px">
+      <b>🧪 Whitelist mode:</b> the bot only talks to fans whose toggle is <span class="ok">ON</span>.
+      Flip a fan on to add them to your live test, then watch replies appear here in real time.
+    </div>
+    <div class="inbox">
+      <div class="inbox-list" id="inboxList"></div>
+      <div class="inbox-thread card" id="inboxThread">
+        <div class="thread-empty">Select a chat to view the conversation.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ VAULT ============ -->
+  <section class="page" id="page-vault">
+    <div class="card">
+      <h3>Vault</h3>
+      <div class="sub">Your Fanvue vault content, synced locally so you can attach it to progression steps. Click "Sync vault" on Overview to refresh.</div>
+      <div id="vaultList"><small>Nothing synced yet.</small></div>
+    </div>
+  </section>
+
+  <!-- ============ PROGRESSIONS ============ -->
+  <section class="page" id="page-prog">
+    <div class="card">
+      <h3>New progression</h3>
+      <div class="sub">A progression is a staged sequence of content for one audience tier. The bot drips through the steps in order — a step is only offered after the previous one is done AND the message buffer has passed AND the fan seems interested.</div>
+      <div class="grid g3">
+        <div><label>Name</label><input id="npName" placeholder="e.g. Welcome series"/></div>
+        <div><label>Tier</label><select id="npTier">
+          <option value="new">New convos</option><option value="experienced">Experienced</option><option value="vip">VIP content</option></select></div>
+        <div><label>Starting progression?</label><select id="npStart"><option value="false">No</option><option value="true">Yes — new fans begin here</option></select></div>
+      </div>
+      <label>Description / vibe (guides the AI)</label>
+      <textarea id="npDesc" style="min-height:56px" placeholder="light flirty intro, build rapport, don't rush"></textarea>
+      <div style="margin-top:10px"><button class="primary" id="npCreate">Create progression</button></div>
+    </div>
+    <div id="progList"></div>
+  </section>
+
+  <!-- ============ TRAINING ============ -->
+  <section class="page" id="page-train">
+    <div class="card">
+      <h3>Step 1 — Analyze your chats</h3>
+      <div class="sub">Scans every message <b>you</b> ever sent (from the sync) and auto-fills the profile below: writing style, personality, interests, behavioral rules (like letting them say where they live first), signature phrases, selling style.</div>
+      <button class="primary" id="analyzeBtn">🔍 Analyze my messages</button>
+      <span class="statusline" id="analyzeState"></span>
+    </div>
+    <div class="card">
+      <h3>Step 2 — Review & edit the profile</h3>
+      <div class="sub">This is what the bot will believe about you. Fix anything wrong, add anything missing — e.g. "when they say where they live, pick a city about an hour away and say I live there".</div>
+      <div id="profileSections"></div>
+      <label>Extra facts & rules (add your own)</label>
+      <textarea id="pf_custom_facts" placeholder="- when a fan says where they live, I pick a place ~1 hour away and say I live closeby&#10;- i love traveling&#10;- never agree to meet up"></textarea>
+      <div style="margin-top:12px;display:flex;gap:10px">
+        <button class="ghost" id="saveDraftBtn">Save draft</button>
+        <button class="primary" id="trainBtn">✅ Train bot with this profile</button>
+        <span class="statusline" id="trainState"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ TEST CHAT ============ -->
+  <section class="page" id="page-test">
+    <div class="card">
+      <h3>Test chat — you are the fan</h3>
+      <div class="sub">A private sandbox. Nothing here is sent to Fanvue. The AI uses your trained profile exactly like it will live. Play a new fan — it should ask your name, build rapport, and only bring up content when it feels right.</div>
+      <div class="grid g3">
+        <div><label>Mode</label><select id="testMode">
+          <option value="thinking">🧠 Thinking mode — AI picks the progression</option>
+          <option value="manual">Manual — rehearse one progression</option></select></div>
+        <div id="testStoryWrap" style="display:none"><label>Progression to rehearse</label><select id="testStoryline"></select></div>
+        <div id="testStepWrap" style="display:none"><label>Simulated step reached</label><input id="testStep" type="number" value="0" min="0"/></div>
+        <div><label>&nbsp;</label><button class="ghost" id="testReset">↺ Reset conversation</button></div>
+      </div>
+      <div id="testLog" style="margin-top:14px;min-height:220px"></div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <input id="testInput" placeholder="type as the fan… (press Enter)"/>
+        <button class="primary" id="testSend">Send</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section class="page" id="page-settings">
+    <div class="card">
+      <h3>Bot controls</h3>
+      <div class="grid g3">
+        <div><label>Bot name</label><input id="s_bot_name"/></div>
+        <div><label>Deployment</label><select id="s_deployment_mode">
+          <option value="whitelist">Whitelist — only fans you enable</option>
+          <option value="new_only">New fans only — auto-on for new subscribers, leaves your existing chats off</option>
+          <option value="all">All fans — full deployment</option></select></div>
+        <div><label>Thinking mode (AI assigns progressions)</label><select id="s_thinking_mode"><option value="true">On — AI decides</option><option value="false">Off — linear</option></select></div>
+      </div>
+
+      <h3 style="margin-top:18px">Human feel</h3>
+      <div class="grid g3">
+        <div><label>See message after (max sec)</label><input id="s_view_delay_max_seconds" type="number"/></div>
+        <div><label>Typing per message min (sec)</label><input id="s_reply_min_seconds" type="number"/></div>
+        <div><label>Typing per message max (sec)</label><input id="s_reply_max_seconds" type="number"/></div>
+        <div><label>Emoji frequency (1 per N msgs)</label><input id="s_emoji_frequency" type="number" min="1"/></div>
+        <div><label>Multi-message (occasional 2 texts)</label><select id="s_multi_message_enabled"><option value="true">On</option><option value="false">Off</option></select></div>
+        <div><label>Human-takeover pause (min)</label><input id="s_takeover_minutes" type="number"/></div>
+      </div>
+
+      <h3 style="margin-top:18px">New fans & pacing</h3>
+      <div class="grid g3">
+        <div><label>Auto opener to new fans</label><select id="s_opener_enabled"><option value="true">On</option><option value="false">Off</option></select></div>
+        <div><label>Opener delay (sec after welcome)</label><input id="s_opener_delay_seconds" type="number"/></div>
+        <div><label>Opener message</label><input id="s_opener_text"/></div>
+        <div><label>Gap after finishing a whole progression (min, 1440 = 24h)</label><input id="s_new_progression_buffer_minutes" type="number"/></div>
+        <div><label>PPV cooldown after decline (min)</label><input id="s_ppv_cooldown_minutes" type="number"/></div>
+        <div><label>Dynamic pricing flex (± %, 0 = fixed prices)</label><input id="s_price_flex_pct" type="number" min="0" max="50"/></div>
+      </div>
+
+      <label>Persona (auto-written by Training — edit if needed)</label><textarea id="s_persona"></textarea>
+      <label>Style guide (auto-written by Training)</label><textarea id="s_style_guide"></textarea>
+      <label>Facts & rules (auto-written by Training)</label><textarea id="s_facts"></textarea>
+      <div style="margin-top:12px"><button class="primary" id="saveSettings">Save settings</button> <span class="statusline" id="setState"></span></div>
+    </div>
+  </section>
+
+  </div>
+</main>
+
+<script>
+let DASH_PASS = localStorage.getItem('dashPass') || '';
+const hdrs = () => ({ 'Content-Type':'application/json', ...(DASH_PASS?{'x-dash-pass':DASH_PASS}:{}) });
+const api = (p,opt={}) => fetch('/api'+p,{...opt,headers:{...hdrs(),...(opt.headers||{})}}).then(r=>{
+  if(r.status===401){ const pw=prompt('Dashboard password:'); if(pw){localStorage.setItem('dashPass',pw);location.reload();} throw new Error('unauthorized'); }
+  return r.json();
+});
+const esc = s => (s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtT = t => t? new Date(t).toLocaleString() : 'never';
+const $ = id => document.getElementById(id);
+let SETTINGS={}, FANS=[], VAULT=[], PROGS=[], selectedFan=null;
+
+/* ---------- nav ---------- */
+const titles={overview:'Overview',feed:'Live Feed',fans:'Fans',vault:'Vault',prog:'Progressions',train:'Training',test:'Test Chat',settings:'Settings'};
+document.querySelectorAll('aside .nav').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('aside .nav').forEach(x=>x.classList.remove('active'));b.classList.add('active');
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  $('page-'+b.dataset.page).classList.add('active');
+  $('pageTitle').textContent=titles[b.dataset.page];
+});
+
+/* ---------- settings / header ---------- */
+async function loadSettings(){
+  SETTINGS=await api('/settings');
+  $('sbBotName').textContent=SETTINGS.bot_name;
+  const mp=$('masterPill');
+  mp.textContent=SETTINGS.master_enabled?'LIVE':'PAUSED';
+  mp.className='pill '+(SETTINGS.master_enabled?'on':'off');
+  updateModePill();
+  // Heartbeat: bot is "running" if the loop stamped within the last ~90s.
+  const hb=$('heartbeatPill');
+  if(hb){
+    const t=SETTINGS.last_cycle_at?Date.parse(SETTINGS.last_cycle_at):0;
+    const ageS=t?Math.round((Date.now()-t)/1000):null;
+    const alive=ageS!==null&&ageS<90;
+    hb.textContent=alive?`bot running · ${ageS}s ago`:'bot NOT running';
+    hb.className='pill '+(alive?'on':'off');
+  }
+  const newSub=SETTINGS.deployment_mode==='new_only';
+  if($('newSubSwitch')){$('newSubSwitch').classList.toggle('on',newSub);$('newSubLabel').textContent=newSub?'ON':'off';}
+  $('masterToggle').textContent=SETTINGS.master_enabled?'⏸ Pause bot':'▶ Go live';
+  $('lastSynced').textContent=fmtT(SETTINGS.last_synced_at);
+  $('lastVaultSynced').textContent=fmtT(SETTINGS.last_vault_synced_at);
+  $('trainedAt').textContent=SETTINGS.trained_at?fmtT(SETTINGS.trained_at):'not yet';
+  for(const k of ['bot_name','deployment_mode','takeover_minutes','reply_min_seconds','reply_max_seconds',
+    'view_delay_max_seconds','emoji_frequency','ppv_cooldown_minutes','price_flex_pct','opener_text','opener_delay_seconds',
+    'new_progression_buffer_minutes','persona','style_guide','facts'])
+    if($('s_'+k)) $('s_'+k).value=SETTINGS[k]??'';
+  for(const k of ['thinking_mode','multi_message_enabled','opener_enabled'])
+    if($('s_'+k)) $('s_'+k).value=String(SETTINGS[k]);
+  renderProfile(SETTINGS.training_profile||{});
+}
+$('masterToggle').onclick=async()=>{
+  await api('/settings',{method:'PUT',body:JSON.stringify({master_enabled:!SETTINGS.master_enabled})});
+  loadSettings();
+};
+if($('newSubToggle'))$('newSubToggle').onclick=async()=>{
+  const on=SETTINGS.deployment_mode==='new_only';
+  await api('/settings',{method:'PUT',body:JSON.stringify({deployment_mode:on?'whitelist':'new_only'})});
+  loadSettings();
+};
+$('saveSettings').onclick=async()=>{
+  $('setState').textContent='saving…';
+  await api('/settings',{method:'PUT',body:JSON.stringify({
+    bot_name:$('s_bot_name').value,deployment_mode:$('s_deployment_mode').value,
+    takeover_minutes:+$('s_takeover_minutes').value,reply_min_seconds:+$('s_reply_min_seconds').value,
+    reply_max_seconds:+$('s_reply_max_seconds').value,view_delay_max_seconds:+$('s_view_delay_max_seconds').value,
+    emoji_frequency:+$('s_emoji_frequency').value,ppv_cooldown_minutes:+$('s_ppv_cooldown_minutes').value,
+    price_flex_pct:+$('s_price_flex_pct').value,
+    thinking_mode:$('s_thinking_mode').value==='true',multi_message_enabled:$('s_multi_message_enabled').value==='true',
+    opener_enabled:$('s_opener_enabled').value==='true',opener_text:$('s_opener_text').value,
+    opener_delay_seconds:+$('s_opener_delay_seconds').value,new_progression_buffer_minutes:+$('s_new_progression_buffer_minutes').value,
+    persona:$('s_persona').value,
+    style_guide:$('s_style_guide').value,facts:$('s_facts').value})});
+  $('setState').textContent='saved ✓';loadSettings();
+};
+
+/* ---------- connection + syncs ---------- */
+async function refreshConn(){
+  const s=await api('/auth/status');
+  $('connPill').textContent=s.connected?'Fanvue ✓':'not connected';
+  $('connPill').className='pill '+(s.connected?'violet':'off');
+  $('connectBtn').style.display=s.connected?'none':'';
+  $('disconnectBtn').style.display=s.connected?'':'none';
+  $('syncBtn').disabled=!s.connected;$('vaultSyncBtn').disabled=!s.connected;
+}
+$('disconnectBtn').onclick=async()=>{await api('/auth/disconnect',{method:'POST'});refreshConn();};
+$('syncBtn').onclick=async()=>{await api('/sync',{method:'POST'});pollSync();};
+$('vaultSyncBtn').onclick=async()=>{await api('/vault/sync',{method:'POST'});pollVault();};
+function setBar(barId,{running,phase,done,total}){
+  const bar=$(barId),fill=bar.querySelector('.pfill');
+  bar.classList.toggle('on',!!running);
+  const counting=phase==='counting'||!total;
+  bar.classList.toggle('indet',!!running&&counting);
+  if(running&&!counting) fill.style.width=Math.min(100,Math.round(done/total*100))+'%';
+  if(!running) fill.style.width='100%';
+}
+async function pollSync(){
+  const st=await api('/sync/status');
+  setBar('syncBar',{running:st.running,phase:st.phase,done:st.chats,total:st.totalChats});
+  const pct=st.totalChats?` · ${Math.min(100,Math.round(st.chats/st.totalChats*100))}%`:'';
+  $('syncProgress').textContent=st.running
+    ?(st.phase==='counting'?'⟳ counting your chats…':`⟳ syncing ${st.chats}/${st.totalChats} chats · ${st.messages} messages${pct}`)
+    :st.error?'⚠ '+st.error:st.finishedAt?`✓ synced ${st.chats} chats · ${st.messages} messages`:'';
+  if(st.running)setTimeout(pollSync,1000);else{loadSettings();loadStats();loadFans();}
+}
+async function pollVault(){
+  const st=await api('/vault/status');
+  setBar('vaultBar',{running:st.running,phase:st.phase,done:st.folders,total:st.totalFolders});
+  const pct=st.totalFolders?` · ${Math.min(100,Math.round(st.folders/st.totalFolders*100))}%`:'';
+  $('vaultProgress').textContent=st.running
+    ?(st.phase==='counting'?'⟳ counting vault folders…':`⟳ syncing ${st.folders}/${st.totalFolders} folders · ${st.media} items${pct}`)
+    :st.error?'⚠ '+st.error:st.finishedAt?`✓ vault synced — ${st.media} items`:'';
+  if(st.running)setTimeout(pollVault,1000);else{loadSettings();loadStats();loadVault();}
+}
+async function loadStats(){
+  const s=await api('/stats');
+  $('statFans').textContent=s.fans;$('statMsgs').textContent=s.messages;$('statVault').textContent=s.vault;
+}
+
+/* ---------- live feed ---------- */
+const label=r=>r==='bot'?'BOT':r==='creator'?'YOU (HUMAN)':'FAN';
+function msgHtml(m){return `<div class="msg ${m.role}"><span class="time">${esc(new Date(m.created_at||Date.now()).toLocaleTimeString())}</span><span class="tag">${label(m.role)}</span><span class="who">${esc(m.fan_name||'')}</span><br>${esc(m.content)}</div>`}
+function pushFeed(m){
+  const f=FANS.find(x=>x.uuid===m.fan_uuid);m.fan_name=f?fanName(f):(m.fan_uuid||'').slice(0,8);
+  $('feed').insertAdjacentHTML('afterbegin',msgHtml(m));
+  while($('feed').children.length>300)$('feed').lastChild.remove();
+}
+function sse(){
+  const es=new EventSource('/api/stream'+(DASH_PASS?('?pass='+encodeURIComponent(DASH_PASS)):''));
+  es.onopen=()=>{$('connState').textContent='● live';$('connState').className='ok'};
+  es.onerror=()=>{$('connState').textContent='○ reconnecting…';$('connState').className='warn'};
+  es.addEventListener('message',e=>{const m=JSON.parse(e.data);pushFeed(m);inboxOnMessage(m);});
+  es.addEventListener('fan',()=>{loadFans();});
+  es.addEventListener('activity',e=>onActivity(JSON.parse(e.data)));
+}
+
+/* ---------- fans inbox (Fanvue-style chat view) ---------- */
+let currentChat=null;
+const fanName=f=>(f&&(f.known_name||f.display_name))||(f&&f.uuid?('fan '+f.uuid.slice(0,6)):'fan');
+const fanNameFor=u=>fanName(FANS.find(x=>x.uuid===u));
+const initial=n=>((n||'?').trim().charAt(0)||'?').toUpperCase();
+const relTime=t=>{if(!t)return'';const s=(Date.now()-new Date(t))/1000;if(s<60)return'now';if(s<3600)return Math.floor(s/60)+'m';if(s<86400)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d';};
+const roleLabel=r=>r==='bot'?'Bot':r==='creator'?'You':'';
+
+async function loadFans(){
+  FANS=await api('/inbox');
+  renderInboxList();updateModePill();
+  const cur=FANS.find(x=>x.uuid===currentChat);if(cur)renderThreadHead(cur);
+}
+function renderInboxList(){
+  if(!FANS.length){$('inboxList').innerHTML='<div style="padding:16px"><small>No fans yet — sync your messages first.</small></div>';return;}
+  $('inboxList').innerHTML=FANS.map(f=>{
+    const nm=fanName(f),last=f.last;
+    const preview=last?`${roleLabel(last.role)?`<span class="lbl ${last.role}">${roleLabel(last.role)}: </span>`:''}${esc((last.content||'').slice(0,64))}`:'<span style="opacity:.55">no messages yet</span>';
+    return `<div class="chatrow ${currentChat===f.uuid?'sel':''}" data-u="${f.uuid}">
+      <div class="av">${esc(initial(nm))}</div>
+      <div class="mid"><div class="nm">${esc(nm)} <span class="dotbot ${f.bot_enabled?'on':''}" title="${f.bot_enabled?'bot ON':'bot off'}"></span></div>
+        <div class="last">${preview}</div><div class="act"></div></div>
+      <div class="rt"><span class="tm">${relTime(last?.created_at)}</span></div>
+    </div>`;
+  }).join('');
+  $('inboxList').querySelectorAll('.chatrow').forEach(el=>el.onclick=()=>openChat(el.dataset.u));
+}
+function updateModePill(){
+  if(SETTINGS.deployment_mode==='all'){$('modePill').textContent='ALL FANS';return}
+  const n=FANS.filter(f=>f.bot_enabled).length;
+  if(SETTINGS.deployment_mode==='new_only'){$('modePill').textContent=`NEW FANS AUTO · ${n} on`;return}
+  $('modePill').textContent=`TESTING · ${n} fan${n===1?'':'s'} enabled`;
+}
+function cbubble(m){
+  const who=m.role==='bot'?'Bot':m.role==='creator'?'You':fanNameFor(m.fan_uuid);
+  return `<div class="cbubble ${m.role}"><div class="who">${esc(who)}</div>${esc(m.content)}<div class="tm">${esc(new Date(m.created_at||Date.now()).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}))}</div></div>`;
+}
+async function openChat(u){
+  currentChat=u;renderInboxList();
+  const f=FANS.find(x=>x.uuid===u);if(!f)return;
+  renderThreadHead(f);
+  const ms=await api('/fans/'+u+'/messages?live=1'); // pull the full current thread from Fanvue
+  if(currentChat!==u)return; // user switched chats while loading
+  const body=document.createElement('div');body.className='thread-body';body.id='threadBody';
+  body.dataset.count=ms.length;
+  body.innerHTML=ms.map(m=>cbubble({...m,fan_uuid:u})).join('')||'<div style="margin:auto;color:var(--muted)">no messages yet</div>';
+  $('inboxThread').appendChild(body);requestAnimationFrame(()=>{body.scrollTop=body.scrollHeight;});
+}
+function renderThreadHead(f){
+  const nm=fanName(f),existingBody=$('threadBody');
+  $('inboxThread').innerHTML=`
+    <div class="thread-head">
+      <div class="av" style="width:34px;height:34px;min-width:34px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-weight:700;color:#fff">${esc(initial(nm))}</div>
+      <div><div class="nm">${esc(nm)}</div><div class="meta">${esc(f.relationship_stage||'new')} · interest ${f.interest_level||0}/10 · $${((f.total_spend_cents||0)/100).toFixed(2)} spent</div></div>
+      <div class="actions">
+        <span class="toggle" onclick="toggleBotFan('${f.uuid}',${!f.bot_enabled})">bot <span class="switch ${f.bot_enabled?'on':''}"></span></span>
+        <button class="ghost" onclick="toggleMemory('${f.uuid}')">✎ Memory</button>
+      </div>
+    </div>
+    <div id="memPanel" style="display:none"></div>`;
+  if(existingBody)$('inboxThread').appendChild(existingBody);
+}
+window.toggleBotFan=async(u,v)=>{
+  await api('/fans/'+u,{method:'PUT',body:JSON.stringify({bot_enabled:v})});
+  const f=FANS.find(x=>x.uuid===u);if(f)f.bot_enabled=v;
+  if(currentChat===u&&f)renderThreadHead(f);
+  renderInboxList();updateModePill();
+};
+window.toggleMemory=u=>{
+  const p=$('memPanel');if(!p)return;
+  if(p.style.display!=='none'){p.style.display='none';return;}
+  const f=FANS.find(x=>x.uuid===u);if(!f)return;
+  p.style.display='';p.style.padding='14px';p.style.borderBottom='1px solid var(--line)';p.style.overflowY='auto';p.style.maxHeight='45%';
+  p.innerHTML=`
+    <label>Real name (what the bot calls them)</label><input id="f_known_name" value="${esc(f.known_name)}" placeholder="unknown until they say it"/>
+    <label>🔒 Key facts — permanent memory</label><textarea id="f_key_facts" style="min-height:70px">${esc(f.key_facts)}</textarea>
+    <label>Interests</label><textarea id="f_interests" style="min-height:48px">${esc(f.interests)}</textarea>
+    <label>Rolling summary</label><textarea id="f_summary" style="min-height:48px">${esc(f.summary)}</textarea>
+    <label>Status</label><select id="f_status"><option value="active"${f.status==='active'?' selected':''}>active</option><option value="paused"${f.status==='paused'?' selected':''}>paused</option></select>
+    <div style="margin-top:10px"><button class="primary" onclick="saveFanMem('${u}')">Save memory</button></div>`;
+};
+window.saveFanMem=async u=>{
+  await api('/fans/'+u,{method:'PUT',body:JSON.stringify({known_name:$('f_known_name').value,key_facts:$('f_key_facts').value,interests:$('f_interests').value,summary:$('f_summary').value,status:$('f_status').value})});
+  await loadFans();openChat(u);
+};
+// real-time inbound message -> update inbox list + open thread
+function inboxOnMessage(m){
+  if(!m||!m.fan_uuid)return;
+  const f=FANS.find(x=>x.uuid===m.fan_uuid);
+  if(f)f.last={role:m.role,content:m.content,created_at:m.created_at||new Date().toISOString()};
+  if(currentChat===m.fan_uuid){const body=$('threadBody');if(body){body.insertAdjacentHTML('beforeend',cbubble(m));body.dataset.count=(+body.dataset.count||0)+1;body.scrollTop=body.scrollHeight;}}
+  renderInboxList();
+}
+// Fallback poller (in case realtime is unavailable): keeps the inbox + open thread fresh.
+async function refreshThread(){
+  if(!currentChat)return;
+  const body=$('threadBody');if(!body)return;
+  const atBottom=body.scrollHeight-body.scrollTop-body.clientHeight<80;
+  const ms=await api('/fans/'+currentChat+'/messages');
+  if(String(ms.length)!==body.dataset.count){
+    body.innerHTML=ms.map(m=>cbubble({...m,fan_uuid:currentChat})).join('')||'<div style="margin:auto;color:var(--muted)">no messages yet</div>';
+    body.dataset.count=ms.length;
+    if(atBottom)body.scrollTop=body.scrollHeight;
+  }
+}
+async function refreshInbox(){ if(document.getElementById('page-fans').classList.contains('active')){ await loadFans(); await refreshThread(); } }
+
+/* ---------- live bot activity (reading / typing countdowns) ---------- */
+const activity={}; // fan_uuid -> { phase, endAt }
+function onActivity(a){
+  if(!a||!a.fan_uuid)return;
+  if(a.phase==='idle')delete activity[a.fan_uuid];
+  else activity[a.fan_uuid]={phase:a.phase,endAt:Date.now()+(a.seconds||0)*1000};
+}
+const remain=e=>Math.max(0,Math.ceil((e-Date.now())/1000));
+function actInfo(a){const s=remain(a.endAt);return{s,icon:a.phase==='reading'?'👀':'✍️',verb:a.phase==='reading'?'reading':'typing'};}
+function renderActivity(){
+  // open thread: a live "typing…" bubble at the bottom with a countdown
+  const body=$('threadBody');
+  if(body){
+    const a=activity[currentChat];
+    let bub=document.getElementById('activityBubble');
+    if(a&&remain(a.endAt)>0){
+      const {s,icon,verb}=actInfo(a);
+      if(!bub){bub=document.createElement('div');bub.id='activityBubble';bub.className='cbubble bot actbubble';body.appendChild(bub);body.scrollTop=body.scrollHeight;}
+      bub.innerHTML=`<span class="dots">${icon} ${verb}…</span><span class="actcnt">${s}s</span>`;
+    } else if(bub) bub.remove();
+  }
+  // inbox rows: little indicator on active chats
+  document.querySelectorAll('.chatrow[data-u]').forEach(row=>{
+    const a=activity[row.dataset.u],el=row.querySelector('.act');if(!el)return;
+    if(a&&remain(a.endAt)>0){const {s,icon,verb}=actInfo(a);el.textContent=`${icon} ${verb}… ${s}s`;el.style.display='';}
+    else el.style.display='none';
+  });
+}
+
+/* ---------- vault ---------- */
+function mediaCard(m,selectable,sel){
+  const isVid=(m.media_type||'').toLowerCase().includes('vid');
+  const icon=isVid?'🎥':'🖼️';
+  const title=m.title||('Untitled '+(isVid?'video':'image'));
+  const tags=(m.tags||[]).slice(0,5).map(t=>`<span class="chip">${esc(t)}</span>`).join('');
+  return `<div class="mediaItem${selectable?' selectable':''}${sel?' selected':''}" data-uuid="${m.uuid}" data-folder="${esc(m.folder_name||'')}" data-type="${esc(m.media_type||'')}" title="${esc(m.description||title)}">
+    <div class="thumb">
+      <img src="/api/media/${m.uuid}/preview" loading="lazy" onerror="this.parentNode.querySelector('.ph').style.display='flex';this.remove()">
+      <div class="ph" style="display:none">${icon}<small>${isVid?'video':'photo'}</small></div>
+      <span class="badge">${isVid?'video':'photo'}</span>
+      ${isVid?'<span class="play">▶</span>':''}
+      ${m.is_nsfw?'<span class="nsfw">18+</span>':''}
+    </div>
+    <div class="ttl">${esc(title)}</div>
+    <div class="fld">🗂️ ${esc(m.folder_name||'')}</div>
+    ${m.description?`<div class="desc">${esc(m.description)}</div>`:''}
+    ${tags?`<div class="chips">${tags}</div>`:''}
+  </div>`;
+}
+async function loadVault(){
+  VAULT=await api('/vault');
+  if(!VAULT.length){$('vaultList').innerHTML='<small>Nothing synced yet — click "Sync vault" on Overview.</small>';return}
+  const byFolder={};for(const m of VAULT)(byFolder[m.folder_name||'(no folder)']??=[]).push(m);
+  $('vaultList').innerHTML=Object.entries(byFolder).map(([f,items])=>
+    `<h3 style="margin:16px 0 8px">${esc(f)} <small>(${items.length})</small></h3><div class="mediaGrid">${items.map(m=>mediaCard(m)).join('')}</div>`).join('');
+}
+
+/* ---------- progressions ---------- */
+const money=c=>c===0?'FREE':'$'+(c/100).toFixed(2);
+async function loadProgs(){
+  PROGS=await api('/progressions');
+  $('testStoryline').innerHTML=PROGS.map(p=>`<option value="${p.id}">${esc(p.name)} (${p.tier})</option>`).join('');
+  $('progList').innerHTML=PROGS.map(p=>`
+   <div class="card">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <h3 style="margin:0">${esc(p.name)}</h3>
+      <span class="tierbadge tier-${p.tier}">${p.tier==='new'?'New convos':p.tier==='experienced'?'Experienced':'VIP content'}</span>
+      ${p.is_starting?'<span class="pill violet">STARTING</span>':''}
+      <span style="margin-left:auto;display:flex;gap:8px">
+        <button class="ghost" onclick="editProg('${p.id}')">✎ Edit</button>
+        <button class="ghost" onclick="toggleStart('${p.id}',${!p.is_starting})">${p.is_starting?'Unset starting':'Make starting'}</button>
+        <button class="danger" onclick="delProg('${p.id}')">Delete</button></span>
+    </div>
+    <div class="sub">${esc(p.description||'')}</div>
+    <div id="pe_${p.id}" class="steprow" style="display:none">
+      <div class="grid g3">
+        <div><label>Name</label><input id="pn_${p.id}" value="${esc(p.name)}"/></div>
+        <div><label>Tier</label><select id="pt_${p.id}">
+          <option value="new"${p.tier==='new'?' selected':''}>New convos</option>
+          <option value="experienced"${p.tier==='experienced'?' selected':''}>Experienced</option>
+          <option value="vip"${p.tier==='vip'?' selected':''}>VIP content</option></select></div>
+        <div><label>&nbsp;</label><button class="primary" onclick="saveProg('${p.id}')">Save details</button></div>
+      </div>
+      <label>Description / vibe</label><textarea id="pd_${p.id}" style="min-height:50px">${esc(p.description||'')}</textarea>
+    </div>
+    ${p.steps.map(s=>`<div class="steprow">
+      <div id="sview_${s.id}">
+        <b>Step ${s.step_number}</b> · <b class="${s.price_cents?'warn':'ok'}">${money(s.price_cents)}</b>
+        · ${(s.media_uuids||[]).length} media · buffer: ${s.buffer_messages} msgs
+        <span style="float:right;display:flex;gap:6px">
+          <button class="ghost" onclick="editStep('${s.id}')">✎</button>
+          <button class="danger" onclick="delStep('${s.id}')">✕</button></span>
+        <br><small>suggested text: ${esc(s.teaser||'(none)')}</small>
+      </div>
+      <div id="sedit_${s.id}" style="display:none">
+        <div class="grid g3">
+          <div><label>Suggested price $ (0 = free)</label><input id="ep_${s.id}" type="number" step="0.01" value="${(s.price_cents/100).toFixed(2)}"/></div>
+          <div><label>Buffer (fan msgs, AI decides final)</label><input id="eb_${s.id}" type="number" value="${s.buffer_messages}"/></div>
+          <div><label>&nbsp;</label><button class="primary" onclick="saveStep('${s.id}')">Save</button> <button class="ghost" onclick="editStep('${s.id}')">Cancel</button></div>
+        </div>
+        <label>Suggested text</label><input id="et_${s.id}" value="${esc(s.teaser||'')}"/>
+        <small>To change which media this step uses, delete the step and re-add it.</small>
+      </div></div>`).join('')}
+    <div class="steprow">
+      <b>＋ Add step ${p.steps.length+1}</b>
+      <div class="grid g3">
+        <div><label>Suggested price $ (0 = free)</label><input id="sp_${p.id}" type="number" step="0.01" value="0"/></div>
+        <div><label>Suggested buffer — fan msgs before offer (AI decides final timing)</label><input id="sb_${p.id}" type="number" value="3"/></div>
+        <div><label>Media selected</label><div id="sc_${p.id}"><small>0 selected</small></div></div>
+      </div>
+      <label>Suggested text (AI adapts it)</label><input id="st_${p.id}" placeholder="i made something just for you 🙈"/>
+      <label>Pick media from vault</label>
+      <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <select id="ff_${p.id}" style="max-width:200px"><option value="">📁 all folders</option>${[...new Set(VAULT.map(m=>m.folder_name||''))].filter(Boolean).map(f=>`<option>${esc(f)}</option>`).join('')}</select>
+        <select id="ft_${p.id}" style="max-width:160px"><option value="">all types</option><option value="image">🖼️ images</option><option value="video">🎥 videos</option></select>
+      </div>
+      <div class="mediaGrid" id="sm_${p.id}" style="max-height:340px;overflow:auto">${VAULT.map(m=>mediaCard(m,true,false)).join('')||'<small>Sync your vault first.</small>'}</div>
+      <div style="margin-top:10px"><button class="primary" onclick="addStep('${p.id}',${p.steps.length+1})">Add step</button></div>
+    </div>
+   </div>`).join('')||'<div class="card"><small>No progressions yet — create one above.</small></div>';
+  // media picker: selection + folder/type filters
+  for(const p of PROGS){
+    const grid=$('sm_'+p.id);if(!grid)continue;
+    grid.querySelectorAll('.mediaItem').forEach(el=>el.onclick=()=>{
+      el.classList.toggle('selected');
+      const n=grid.querySelectorAll('.selected').length;
+      $('sc_'+p.id).innerHTML=`<small>${n} selected</small>`;
+    });
+    const applyFilter=()=>{
+      const f=$('ff_'+p.id).value,t=$('ft_'+p.id).value;
+      grid.querySelectorAll('.mediaItem').forEach(el=>{
+        const show=(!f||el.dataset.folder===f)&&(!t||el.dataset.type===t);
+        el.style.display=show?'':'none';
+      });
+    };
+    if($('ff_'+p.id)){$('ff_'+p.id).oninput=applyFilter;$('ft_'+p.id).oninput=applyFilter;}
+  }
+}
+$('npCreate').onclick=async()=>{
+  if(!$('npName').value.trim())return alert('name required');
+  await api('/progressions',{method:'POST',body:JSON.stringify({
+    name:$('npName').value,description:$('npDesc').value,tier:$('npTier').value,
+    is_starting:$('npStart').value==='true',order_index:PROGS.length})});
+  $('npName').value='';$('npDesc').value='';loadProgs();
+};
+window.addStep=async(pid,n)=>{
+  const dollars=parseFloat($('sp_'+pid).value||'0');
+  const cents=Math.round(dollars*100);
+  if(cents>0&&cents<300)return alert('Fanvue minimum paid price is $3.00 (or set 0 for free)');
+  const uuids=[...$('sm_'+pid).querySelectorAll('.selected')].map(e=>e.dataset.uuid);
+  if(!uuids.length)return alert('pick at least one media item');
+  await api(`/progressions/${pid}/steps`,{method:'POST',body:JSON.stringify({
+    step_number:n,media_uuids:uuids,price_cents:cents,teaser:$('st_'+pid).value,
+    buffer_messages:+$('sb_'+pid).value||0})});
+  loadProgs();
+};
+window.delStep=async id=>{if(confirm('Delete this step?')){await api('/steps/'+id,{method:'DELETE'});loadProgs();}};
+window.delProg=async id=>{if(confirm('Delete this progression and all its steps?')){await api('/progressions/'+id,{method:'DELETE'});loadProgs();}};
+window.toggleStart=async(id,v)=>{await api('/progressions/'+id,{method:'PUT',body:JSON.stringify({is_starting:v})});loadProgs();};
+window.editProg=id=>{const el=$('pe_'+id);el.style.display=el.style.display==='none'?'':'none';};
+window.saveProg=async id=>{
+  await api('/progressions/'+id,{method:'PUT',body:JSON.stringify({
+    name:$('pn_'+id).value,tier:$('pt_'+id).value,description:$('pd_'+id).value})});
+  loadProgs();
+};
+window.editStep=id=>{
+  const v=$('sview_'+id),e=$('sedit_'+id),show=e.style.display==='none';
+  e.style.display=show?'':'none';v.style.display=show?'none':'';
+};
+window.saveStep=async id=>{
+  const cents=Math.round(parseFloat($('ep_'+id).value||'0')*100);
+  if(cents>0&&cents<300)return alert('Fanvue minimum paid price is $3.00 (or set 0 for free)');
+  await api('/steps/'+id,{method:'PUT',body:JSON.stringify({
+    price_cents:cents,buffer_messages:+$('eb_'+id).value||0,teaser:$('et_'+id).value})});
+  loadProgs();
+};
+
+/* ---------- training ---------- */
+const SECTION_META=[
+  ['writing_style','✍️ Writing style','casing, message length, punctuation, emoji habits'],
+  ['personality','💫 Personality','tone, energy, flirtiness, humor'],
+  ['interests','🌍 Interests','travel, hobbies, lifestyle details'],
+  ['behavioral_rules','🧭 Behavioral rules','strategies: location handling, dodging meetups, when to flirt'],
+  ['signature_phrases','💬 Signature phrases','pet names, recurring lines, openers'],
+  ['selling_style','💸 Selling style','how you bring up and price paid content'],
+];
+function renderProfile(p){
+  $('profileSections').innerHTML=SECTION_META.map(([k,t,d])=>`
+    <label>${t} — <small style="text-transform:none">${d}</small></label>
+    <textarea id="pf_${k}">${esc(p[k]||'')}</textarea>`).join('');
+  $('pf_custom_facts').value=p.custom_facts||'';
+}
+function collectProfile(){
+  const p={};for(const [k] of SECTION_META)p[k]=$('pf_'+k).value;
+  p.custom_facts=$('pf_custom_facts').value;
+  return p;
+}
+$('analyzeBtn').onclick=async()=>{
+  $('analyzeState').textContent='analyzing your messages… (can take ~30s)';
+  const r=await api('/analyze',{method:'POST'});
+  if(r.error){$('analyzeState').innerHTML='<span class="err">⚠ '+esc(r.error)+'</span>';return}
+  renderProfile(r.profile);
+  $('analyzeState').innerHTML=`<span class="ok">✓ analyzed ${r.profile._message_count} of your messages — review below</span>`;
+};
+$('saveDraftBtn').onclick=async()=>{
+  await api('/profile',{method:'PUT',body:JSON.stringify({profile:collectProfile()})});
+  $('trainState').textContent='draft saved ✓';
+};
+$('trainBtn').onclick=async()=>{
+  $('trainState').textContent='training…';
+  const r=await api('/train/apply',{method:'POST',body:JSON.stringify({profile:collectProfile()})});
+  $('trainState').innerHTML=r.error?'<span class="err">⚠ '+esc(r.error)+'</span>':'<span class="ok">✓ bot trained — rehearse it in Test Chat</span>';
+  loadSettings();
+};
+
+/* ---------- test chat ---------- */
+let testHistory=[], testKnownName='', testKeyFacts='';
+function tBubble(cls,html){const d=document.createElement('div');d.className='bubble '+cls;d.innerHTML=html;$('testLog').appendChild(d);$('testLog').scrollTop=1e9;return d;}
+function syncTestMode(){
+  const manual=$('testMode').value==='manual';
+  $('testStoryWrap').style.display=manual?'':'none';
+  $('testStepWrap').style.display=manual?'':'none';
+}
+$('testMode').onchange=syncTestMode;
+$('testReset').onclick=()=>{testHistory=[];testKnownName='';testKeyFacts='';testEmojiCounter=0;pendingFan=[];clearTimeout(pendingTimer);$('testLog').innerHTML='';if($('testStep'))$('testStep').value=0;};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+// Debounce: patiently collect the fan's rapid-fire messages, reply ONCE to all of them.
+// turnToken increments on every new fan message; an in-flight reply whose token is
+// stale aborts and re-combines, so nothing is lost and no double-reply happens.
+let pendingFan=[], pendingTimer=null, testBusy=false, turnToken=0, testEmojiCounter=0;
+function testSend(){
+  const text=$('testInput').value.trim();if(!text)return;
+  $('testInput').value='';
+  tBubble('me',esc(text));
+  pendingFan.push(text);
+  turnToken++;                                   // invalidate any in-flight reply
+  clearTimeout(pendingTimer);
+  pendingTimer=setTimeout(flushPending,1600);     // wait for you to pause
+}
+async function flushPending(){
+  if(testBusy){pendingTimer=setTimeout(flushPending,400);return;} // one turn at a time
+  if(pendingFan.length===0)return;
+  testBusy=true;
+  const myToken=turnToken;
+  const consumed=pendingFan.slice();pendingFan=[];  // if aborted we put these back
+  const combined=consumed.join('\n');
+  const thinking=$('testMode').value==='thinking';
+  const histSnapshot=testHistory.slice();
+  const body=JSON.stringify({
+    history:histSnapshot,message:combined,thinking,known_name:testKnownName,key_facts:testKeyFacts,
+    emoji_counter:testEmojiCounter,
+    storyline_id:thinking?null:($('testStoryline').value||null),
+    current_step:thinking?0:(+$('testStep').value||0)});
+  const superseded=()=>myToken!==turnToken; // you typed another message
+  const bail=(el)=>{if(el)el.remove();pendingFan=consumed.concat(pendingFan);testBusy=false;};
+  const readingEl=tBubble('sys','<i>reading…</i>');
+  let r=null;
+  for(let i=0;i<4;i++){
+    r=await api('/test-chat',{method:'POST',body});
+    if(superseded()){bail(readingEl);return;}      // wait — re-combine with the new msg
+    if(!r.error||!/503|overload|unavailable|high demand|429|too many|fetch/i.test(r.error))break;
+    await sleep(1200*(i+1));
+    if(superseded()){bail(readingEl);return;}
+  }
+  readingEl.remove();
+  if(superseded()){pendingFan=consumed.concat(pendingFan);testBusy=false;return;}
+  if(r.error){
+    const quota=/PerDay|free_tier|quota/i.test(r.error);
+    tBubble('sys',quota
+      ?'⚠ daily FREE-tier limit hit on your Gemini key — enable billing at aistudio.google.com (Settings → Billing) to remove this'
+      :'⚠ the AI is busy right now — give it a few seconds and send again');
+    pendingFan=consumed.concat(pendingFan);testBusy=false;return}
+  testHistory.push({role:'fan',content:combined});
+  if(typeof r.emoji_counter==='number')testEmojiCounter=r.emoji_counter;
+  const d=r.decision;
+  if(d.known_name&&!testKnownName){testKnownName=d.known_name;tBubble('sys',`📝 learned your name: ${esc(d.known_name)}`);}
+  if(d.new_facts&&d.new_facts.length){testKeyFacts+=(testKeyFacts?'\n':'')+d.new_facts.map(f=>'- '+f).join('\n');tBubble('sys',`🔒 remembered: ${esc(d.new_facts.join(' · '))}`);}
+  // Render each message as its own bubble with a realistic typing pause. If you start
+  // typing again mid-reply, stop so the next turn folds in what you just said.
+  const msgs=(d.messages&&d.messages.length)?d.messages:(d.reply?[d.reply]:[]);
+  for(const m of msgs){
+    const typingEl=tBubble('sys','<i>typing…</i>');
+    await sleep(900+Math.min(2500,(m.length||0)*35));
+    if(superseded()){typingEl.remove();testBusy=false;return;}
+    typingEl.remove();
+    tBubble('ai',esc(m));testHistory.push({role:'bot',content:m});
+  }
+  if(thinking&&r.startedProgression)tBubble('sys',`🧠 AI decided to start progression "${esc(r.startedProgression.name)}" (${esc(r.startedProgression.tier)})`);
+  if(d.offer_next_ppv&&r.nextStep){
+    const s=r.nextStep;
+    const files=(s.media||[]).map(m=>`${(m.media_type||'').includes('vid')?'🎥':'🖼️'} ${esc(m.title||m.uuid?.slice(0,8)||'unnamed')}`).join('<br>')||`${s.media_count} media`;
+    const adj=s.adjusted_price_cents??s.price_cents;
+    const priceLabel=s.price_cents?('$'+(adj/100).toFixed(2)+(adj!==s.price_cents?` <small>(set $${(s.price_cents/100).toFixed(2)}, AI ${adj>s.price_cents?'raised':'lowered'} it)</small>`:'')):'FREE';
+    tBubble('ppv',`🔒 <b>PPV step ${s.step_number}</b> — ${priceLabel}<br>
+      <b>Sending from vault:</b><br>${files}<br><small>caption: ${esc(s.teaser||'(none)')}</small><br>
+      <button class="ghost" style="margin-top:6px" onclick="simBuy(${s.step_number})">${s.price_cents?'💳 simulate purchase':'✓ he sees it (free)'}</button>`);
+    testHistory.push({role:'bot',content:`[sent PPV step ${s.step_number}: ${s.teaser||''}]`});
+  }
+  if(d.fan_declined_ppv&&r.nextStep&&r.nextStep.price_cents>0)tBubble('sys','🚫 fan declined a PAID offer → cooldown would start (no offers for a while, pure rapport mode)');
+  tBubble('sys',`interest ${d.interest_level}/10 · stage: ${esc(d.relationship_stage)} ${d.offer_next_ppv?'· offering PPV':''}`);
+  testBusy=false;
+  if(pendingFan.length){clearTimeout(pendingTimer);pendingTimer=setTimeout(flushPending,300);} // you typed more while it replied
+}
+window.simBuy=n=>{if($('testStep'))$('testStep').value=n;tBubble('sys',`✓ simulated — step ${n} unlocked, bot works toward step ${n+1}`);};
+$('testSend').onclick=testSend;
+$('testInput').addEventListener('keydown',e=>{if(e.key==='Enter')testSend();});
+
+/* ---------- oauth redirect notices ---------- */
+(function(){
+  const q=new URLSearchParams(location.search);
+  if(q.get('connected'))$('connMsg').innerHTML='<span class="ok">Fanvue connected ✓ — now sync your messages and vault.</span>';
+  if(q.get('error'))$('connMsg').innerHTML='<span class="err">⚠ '+esc(q.get('error'))+'</span>';
+  if(q.toString())history.replaceState({},'','/');
+})();
+
+/* ---------- init ---------- */
+(async function(){
+  await loadSettings();await refreshConn();await loadStats();
+  await loadFans();await loadVault();await loadProgs();
+  syncTestMode();sse();pollSync();pollVault();
+  setInterval(loadSettings,20000);
+  setInterval(refreshInbox,20000); // fallback refresh so new messages show even without realtime
+  setInterval(renderActivity,250); // live reading/typing countdowns
+})();
+</script>
+</body>
+</html>

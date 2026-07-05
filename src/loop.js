@@ -1,0 +1,454 @@
+import { fanvue } from './fanvue.js';
+import { decide } from './brain.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages } from './text.js';
+import { emitActivity } from './bus.js';
+import { config } from './config.js';
+import * as db from './db.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ----- helpers mapped to Fanvue's real response shapes -----
+const arr = (r) => (Array.isArray(r) ? r : r?.data || []);
+const hasMore = (r) => Boolean(r?.pagination?.hasMore ?? r?.hasMore);
+const senderUuid = (m) => m.sender?.uuid ?? m.senderUuid ?? null;
+// A message is from the fan only if its sender is that fan (otherwise it's outgoing/creator).
+const msgIsFromFan = (m, fanUuid) => senderUuid(m) === fanUuid;
+const isAutomated = (m) => String(m.type || '').startsWith('AUTOMATED');
+const msgUuid = (m) => m.uuid || m.messageUuid || m.id;
+const msgText = (m) => m.text || m.content || '';
+const msgTime = (m) => m.sentAt || m.createdAt || m.created_at || null;
+const chatUserUuid = (c) => c.user?.uuid || c.userUuid || c.uuid;
+const chatName = (c) => c.user?.displayName || c.user?.handle || c.displayName || null;
+
+/** One full pass over the most recently-active chats.
+ *  Chats are returned newest-first, so anyone who just messaged is at the top —
+ *  capping the scan keeps each cycle fast even with thousands of fans, and a fan
+ *  who messages jumps back to the top on the next cycle. */
+export async function runCycle() {
+  const settings = await db.getSettings();
+  const botLive = settings.master_enabled;
+  if (!botLive) console.log('[loop] master switch OFF — ingesting messages only (bot will not reply).');
+  // Heartbeat so the dashboard can prove the bot is actually running (esp. on a server).
+  await db.updateSettings({ last_cycle_at: new Date().toISOString() }).catch(() => {});
+
+  const maxChats = config.pollMaxChats;
+  let page = 1, seen = 0;
+  for (;;) {
+    const res = await fanvue.listChats(page, 50);
+    const chats = arr(res);
+    if (chats.length === 0) break;
+
+    // Batch-load the fan rows for this page in ONE query (avoids a DB round-trip per chat).
+    const uuids = chats.map((c) => chatUserUuid(c)).filter(Boolean);
+    const existingFans = await db.getFansByUuids(uuids);
+
+    for (const chat of chats) {
+      try {
+        await ingestChat(chat, settings, existingFans.get(chatUserUuid(chat)));
+        if (botLive) await handleChat(chat, settings);
+      } catch (e) {
+        console.error(`[loop] chat error: ${e.message}`);
+      }
+      if (++seen >= maxChats) return; // enough for one cycle; the rest are stale
+    }
+
+    if (!hasMore(res)) break;
+    page += 1;
+  }
+}
+
+/** Log a chat's latest message into the DB (idempotent) so the inbox updates live.
+ *  Uses the lastMessage already in listChats — no extra API call. */
+async function ingestChat(chat, settings, existing) {
+  const userUuid = chatUserUuid(chat);
+  if (!userUuid) return;
+
+  // `existing` is passed in (batched); fall back to a lookup if not provided.
+  if (existing === undefined) existing = await db.getFan(userUuid);
+  if (!existing) {
+    const start = await db.startingStoryline();
+    // "new_only" mode: a fan first seen NOW is brand new -> auto-enable the bot for them.
+    // Existing fans (already in the DB from a sync) keep bot_enabled=false, so people
+    // you've already talked to are left alone.
+    const autoOn = settings?.deployment_mode === 'new_only';
+    await db.upsertFan(userUuid, { display_name: chatName(chat), current_storyline_id: start?.id || null, bot_enabled: autoOn });
+    if (autoOn) console.log(`[loop] new fan ${chatName(chat) || userUuid} — auto-enabled (new-fans-only mode)`);
+  } else if (chatName(chat) && !existing.display_name) {
+    await db.updateFan(userUuid, { display_name: chatName(chat) });
+  }
+
+  const lm = chat.lastMessage;
+  if (!lm || !msgUuid(lm)) return;
+  const fromFan = (lm.senderUuid ?? lm.sender?.uuid) === userUuid;
+  // Bot-sent messages are already logged as 'bot'; the idempotent upsert skips dupes,
+  // so this only adds NEW fan messages and messages you sent yourself in the Fanvue app.
+  await db.logMessage(userUuid, fromFan ? 'fan' : 'creator', lm.text || lm.content || '', msgUuid(lm), lm.sentAt || lm.createdAt || null);
+}
+
+export async function handleChat(chat, settings) {
+  const userUuid = chatUserUuid(chat);
+  if (!userUuid) return;
+
+  // Ensure a fan row exists (new fans start on the starting storyline).
+  let fan = await db.getFan(userUuid);
+  if (!fan) {
+    const start = await db.startingStoryline();
+    fan = await db.upsertFan(userUuid, {
+      display_name: chatName(chat),
+      current_storyline_id: start?.id || null,
+      bot_enabled: settings.deployment_mode === 'new_only', // auto-on only for brand-new fans in new-fans-only mode
+    });
+    console.log(`[loop] new fan ${fan.display_name || userUuid}`);
+  }
+
+  // ---- SAFETY GATES ----
+  if (fan.status === 'paused') return;
+  // whitelist AND new_only both gate on the per-fan toggle; new_only just auto-flips
+  // that toggle ON the moment a brand-new fan appears (existing fans stay off).
+  if ((settings.deployment_mode === 'whitelist' || settings.deployment_mode === 'new_only') && !fan.bot_enabled) return;
+  if (fan.human_takeover_until && new Date(fan.human_takeover_until) > new Date()) return;
+
+  // ---- READ MESSAGES ----
+  const msgRes = await fanvue.getMessages(userUuid, 1, 30);
+  const messages = arr(msgRes);
+  if (messages.length === 0) return;
+
+  // Sort oldest->newest by sentAt.
+  const sorted = [...messages].sort((a, b) =>
+    new Date(msgTime(a) || 0) - new Date(msgTime(b) || 0)
+  );
+  const newest = sorted[sorted.length - 1];
+  // The message we actually reply to is the newest FAN message. (Fanvue sometimes
+  // timestamps its automated welcome AFTER the fan's reply, so we must NOT rely on the
+  // absolute-newest message — otherwise an auto-message on top blocks the reply.)
+  const fanMsgs = sorted.filter((m) => msgIsFromFan(m, userUuid));
+  const newestFan = fanMsgs[fanMsgs.length - 1] || null;
+
+  // ---- NEW-FAN OPENER ----
+  // Fan has NEVER sent a message (only the automated welcome). Wait the delay, then
+  // send a friendly opener only if they still haven't replied.
+  if (settings.opener_enabled && !fan.opener_sent && !newestFan) {
+    await db.updateFan(userUuid, { opener_sent: true });
+    const delaySec = settings.opener_delay_seconds || 60;
+    emitActivity(userUuid, 'typing', delaySec); // show the countdown in the dashboard
+    setTimeout(() => sendOpener(userUuid, settings).catch((e) =>
+      console.error(`[loop] opener send failed (${userUuid}): ${e.message}`)), delaySec * 1000);
+    console.log(`[loop] opener queued for ${userUuid} in ${delaySec}s`);
+    return;
+  }
+
+  // ---- HUMAN TAKEOVER DETECTION ----
+  // Only a REAL (non-automated) outgoing message that we didn't send counts as you
+  // jumping in. Automated welcomes are ignored.
+  if (!msgIsFromFan(newest, userUuid) && !isAutomated(newest)) {
+    const ours = await db.botSentUuids(userUuid);
+    if (!ours.has(msgUuid(newest))) {
+      const until = new Date(Date.now() + settings.takeover_minutes * 60_000).toISOString();
+      await db.updateFan(userUuid, { human_takeover_until: until });
+      await db.logMessage(userUuid, 'creator', msgText(newest), msgUuid(newest));
+      console.log(`[loop] human takeover on ${userUuid}, paused ${settings.takeover_minutes}m`);
+      return;
+    }
+  }
+
+  // Nothing from the fan to reply to yet, or we already handled their latest message.
+  if (!newestFan) return;
+  if (fan.last_fan_message_uuid && fan.last_fan_message_uuid === msgUuid(newestFan)) return;
+
+  // ---- ADVANCE PPV (did they buy the last step we sent?) ----
+  await checkPurchases(fan, settings);
+  fan = await db.getFan(userUuid); // refresh after possible updates
+
+  // ---- BUILD CONTEXT ----
+  // Log every new fan message since we last replied (handles the fan firing off
+  // several texts in a row) so the burst is all in context. Idempotent by uuid.
+  const lastIdx = fan.last_fan_message_uuid
+    ? sorted.findIndex((m) => msgUuid(m) === fan.last_fan_message_uuid) : -1;
+  for (let i = lastIdx + 1; i < sorted.length; i++) {
+    if (msgIsFromFan(sorted[i], userUuid)) {
+      await db.logMessage(userUuid, 'fan', msgText(sorted[i]), msgUuid(sorted[i]));
+    }
+  }
+
+  const storyline = await db.getStoryline(fan.current_storyline_id);
+  const steps = storyline ? await db.getSteps(storyline.id) : [];
+  const history = await db.recentMessages(userUuid, 35);
+
+  // Progressions the AI can choose from (thinking mode).
+  const withSteps = await db.listStorylinesWithSteps();
+  const progressRows = await db.progressFor(userUuid);
+  // A step is "delivered" once it's been sent OR purchased (bot OR manual/reconciled) —
+  // we never re-send it. nextStep = where this fan LEFT OFF (first undelivered step).
+  const deliveredStepIds = new Set(progressRows.filter((p) => p.status === 'sent' || p.status === 'purchased').map((p) => p.step_id));
+  const nextStep = steps.find((s) => !deliveredStepIds.has(s.id)) || null;
+  const availableProgressions = withSteps
+    .filter((s) => s.active !== false)
+    .map((s) => ({
+      id: s.id, name: s.name, tier: s.tier,
+      // completed = every step delivered (so a finished progression is never restarted).
+      completed: s.steps.length > 0 && s.steps.every((st) => deliveredStepIds.has(st.id)),
+    }));
+
+  // If they've finished the current progression (all steps delivered), start the
+  // between-progression buffer so the bot won't immediately jump to a new one.
+  if (storyline && steps.length > 0 && !nextStep && !fan.next_progression_allowed_at) {
+    const buf = settings.new_progression_buffer_minutes ?? 1440;
+    await db.updateFan(userUuid, { next_progression_allowed_at: new Date(Date.now() + buf * 60_000).toISOString() });
+    fan.next_progression_allowed_at = new Date(Date.now() + buf * 60_000).toISOString();
+    console.log(`[loop] ${userUuid} completed "${storyline.name}" — next progression after ${buf}m`);
+  }
+
+  // ---- PPV AVAILABILITY (cooldown is a HARD block; buffer is advisory) ----
+  const onCooldown = fan.ppv_cooldown_until && new Date(fan.ppv_cooldown_until) > new Date();
+  const sinceStep = (fan.messages_since_last_step || 0) + 1;
+  const suggested = nextStep?.buffer_messages ?? 0;
+  const ppv_availability = onCooldown
+    ? `PPV is ON COOLDOWN for this fan (they recently declined). Do NOT offer or mention paid content — just chat and build rapport.`
+    : !nextStep
+      ? 'No further PPV steps are available for this fan right now.'
+      : sinceStep < suggested
+        ? `PPV is available, but the suggested pacing is ~${suggested} fan messages since the last step and only ${sinceStep} have passed. Prefer to wait unless the fan is actively asking for content.`
+        : 'PPV offers are allowed if the moment is right.';
+
+  // ---- DECIDE ----
+  const decision = await decide({
+    bot_name: settings.bot_name,
+    persona: settings.persona,
+    style_guide: settings.style_guide,
+    facts: settings.facts,
+    emoji_frequency: settings.emoji_frequency,
+    thinking_mode: settings.thinking_mode,
+    availableProgressions,
+    fan, history, storyline, steps, nextStep, ppv_availability,
+  });
+
+  // ---- THINKING MODE: begin a progression when the AI judges it's time ----
+  let justAssigned = false;
+  if (settings.thinking_mode && decision.start_progression_id) {
+    const pick = availableProgressions.find((p) => p.id === decision.start_progression_id && !p.completed);
+    // The between-progression buffer is skipped if the fan is actively asking for content.
+    const bufferOk = decision.fan_requesting_content
+      || !fan.next_progression_allowed_at || new Date(fan.next_progression_allowed_at) <= new Date();
+    const currentDone = !fan.current_storyline_id || (fan.current_step || 0) === 0
+      || availableProgressions.find((p) => p.id === fan.current_storyline_id)?.completed;
+    if (pick && bufferOk && currentDone && pick.id !== fan.current_storyline_id) {
+      await db.updateFan(userUuid, { current_storyline_id: pick.id, current_step: 0, messages_since_last_step: 0 });
+      fan.messages_since_last_step = 0;
+      justAssigned = true;
+      console.log(`[loop] thinking mode assigned "${pick.name}" (${pick.tier}) to ${userUuid}`);
+    }
+  }
+
+  // ---- DECLINE -> COOLDOWN ----
+  // Only a PAID offer can be "declined". Ignore the flag unless there's an
+  // outstanding paid step the fan actually pushed back on (prevents false cooldowns).
+  if (decision.fan_declined_ppv && await hasOutstandingPaidStep(userUuid)) {
+    const until = new Date(Date.now() + (settings.ppv_cooldown_minutes || 60) * 60_000).toISOString();
+    await db.updateFan(userUuid, { ppv_cooldown_until: until });
+    console.log(`[loop] ${userUuid} declined PAID PPV — cooldown ${settings.ppv_cooldown_minutes || 60}m`);
+  }
+
+  // ---- PERSIST MEMORY NOW ----
+  // Mark this fan message handled immediately so the delayed send can't be
+  // re-triggered by the next poll. Also save refreshed memory + name + buffer counter.
+  await db.updateFan(userUuid, {
+    last_fan_message_uuid: msgUuid(newestFan),
+    last_seen_at: new Date().toISOString(),
+    known_name: decision.known_name || fan.known_name,
+    summary: decision.updated_summary || fan.summary,
+    interests: decision.updated_interests || fan.interests,
+    key_facts: mergeFacts(fan.key_facts, decision.new_facts),
+    relationship_stage: decision.relationship_stage || fan.relationship_stage,
+    interest_level: decision.interest_level ?? fan.interest_level,
+    messages_since_last_step: (fan.messages_since_last_step || 0) + 1,
+  });
+
+  // Cooldown/decline hard-block the step; if we just assigned a NEW progression this
+  // cycle, don't also push its first step now — build rapport first. Also enforce the
+  // between-progression buffer before the FIRST step of a freshly-started progression.
+  // Between-progression buffer: block the first step of a freshly-started progression
+  // UNLESS the fan is explicitly asking for content.
+  const withinProgBuffer = fan.next_progression_allowed_at
+    && new Date(fan.next_progression_allowed_at) > new Date() && (fan.current_step || 0) === 0
+    && !decision.fan_requesting_content;
+  const stepToOffer = (onCooldown || decision.fan_declined_ppv || justAssigned || withinProgBuffer) ? null : nextStep;
+
+  // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
+  // Pass the message we're replying to; if the fan sends another before we finish
+  // "reading + typing", we abort and let the next cycle reply to everything at once.
+  sendReply(userUuid, decision, stepToOffer, settings, msgUuid(newestFan)).catch((e) =>
+    console.error(`[loop] send failed (${userUuid}): ${e.message}`));
+}
+
+/** Newest fan-sent message uuid on Fanvue right now (to detect the fan typing more). */
+async function newestFanMsgUuid(userUuid) {
+  try {
+    const res = await fanvue.getMessages(userUuid, 1, 5);
+    const fanMsgs = arr(res).filter((m) => msgIsFromFan(m, userUuid));
+    if (fanMsgs.length === 0) return null;
+    fanMsgs.sort((a, b) => new Date(msgTime(a) || 0) - new Date(msgTime(b) || 0));
+    return msgUuid(fanMsgs[fanMsgs.length - 1]);
+  } catch { return null; }
+}
+
+/** New-fan opener follow-up — only if the fan STILL hasn't replied. */
+async function sendOpener(userUuid, settings) {
+  const fan = await db.getFan(userUuid);
+  if (fan?.human_takeover_until && new Date(fan.human_takeover_until) > new Date()) { emitActivity(userUuid, 'idle'); return; }
+  // If the fan replied during the wait, don't send the opener — normal handling takes over.
+  if (await newestFanMsgUuid(userUuid)) {
+    console.log(`[loop] opener skipped for ${userUuid} — fan already replied`);
+    emitActivity(userUuid, 'idle');
+    return;
+  }
+  const [text] = applyEmojiPolicy([settings.opener_text || 'hiii whats ur name?'], settings.emoji_frequency);
+  const sent = await fanvue.sendMessage(userUuid, { text });
+  await db.logMessage(userUuid, 'bot', text, sent?.messageUuid);
+  emitActivity(userUuid, 'idle');
+  console.log(`[loop] sent opener to ${userUuid}`);
+}
+
+/**
+ * Sends the reply with human timing: a short "view" delay, then a per-message
+ * typing delay before EACH message (supports 1-2 messages), then the optional PPV.
+ * Re-checks human takeover before every send so you can always cut in.
+ */
+async function sendReply(userUuid, decision, nextStep, settings, replyToUuid) {
+  // Stop this reply if YOU took over, OR the fan sent a newer message (they're still
+  // typing) — in which case the next cycle replies to the whole burst at once.
+  const shouldAbort = async () => {
+    const f = await db.getFan(userUuid);
+    if (f?.human_takeover_until && new Date(f.human_takeover_until) > new Date()) return 'human took over';
+    const newest = await newestFanMsgUuid(userUuid);
+    if (replyToUuid && newest && newest !== replyToUuid) return 'fan sent another message';
+    return null;
+  };
+
+  const done = () => emitActivity(userUuid, 'idle');
+
+  // "See" the message a little after it arrives ("reading…" countdown), then re-check.
+  const viewSec = randInt(0, settings.view_delay_max_seconds ?? 20);
+  emitActivity(userUuid, 'reading', viewSec);
+  await sleep(viewSec * 1000);
+  let stop = await shouldAbort();
+  if (stop) { console.log(`[loop] abort ${userUuid} (${stop})`); done(); return; }
+
+  // Emoji policy (exact pacing via per-fan counter) + multi-message toggle.
+  const fanRow = await db.getFan(userUuid);
+  const pol = applyEmojiPolicyStateful(
+    splitIntoMessages(decision.messages || []), settings.emoji_frequency, fanRow?.msgs_since_emoji || 0);
+  let msgs = pol.messages;
+  await db.updateFan(userUuid, { msgs_since_emoji: pol.counter });
+  if (!settings.multi_message_enabled && msgs.length > 1) msgs = [msgs.join(' ')];
+  msgs = msgs.filter((m) => m && m.trim());
+
+  for (const text of msgs) {
+    const typeSec = randInt(settings.reply_min_seconds, settings.reply_max_seconds);
+    emitActivity(userUuid, 'typing', typeSec); // "typing…" countdown
+    await sleep(typeSec * 1000);
+    stop = await shouldAbort();
+    if (stop) { console.log(`[loop] abort ${userUuid} mid-reply (${stop})`); done(); return; }
+    const sent = await fanvue.sendMessage(userUuid, { text: text.trim() });
+    await db.logMessage(userUuid, 'bot', text.trim(), sent?.messageUuid);
+  }
+
+  // Optional PPV step after the text reply. nextStep is the first UNDELIVERED step,
+  // so we only ever send content this fan hasn't gotten — never a repeat.
+  // Free steps go out readily once the AI wants to (a gift to build excitement);
+  // paid steps still require a genuinely warm fan (interest >= 6).
+  const ppvOk = decision.offer_next_ppv && nextStep &&
+    (nextStep.price_cents === 0 ? decision.interest_level >= 3 : decision.interest_level >= 6);
+  if (ppvOk) {
+    if (await shouldAbort()) { done(); return; }
+    const ppvSec = randInt(settings.reply_min_seconds, settings.reply_max_seconds);
+    emitActivity(userUuid, 'typing', ppvSec);
+    await sleep(ppvSec * 1000);
+    const price = dynamicPrice(nextStep.price_cents, decision.ppv_price_adjust_pct, settings.price_flex_pct);
+    const ppv = await fanvue.sendMessage(userUuid, {
+      text: nextStep.teaser || msgs[msgs.length - 1] || '',
+      mediaUuids: nextStep.media_uuids,
+      price: price > 0 ? price : undefined,
+    });
+    await db.recordPpvSent(userUuid, nextStep.id, price, ppv?.messageUuid);
+    await db.logMessage(userUuid, 'bot', `📎 [PPV step ${nextStep.step_number}${price ? ' $' + (price / 100).toFixed(2) : ' FREE'}] ${nextStep.teaser || ''}`, ppv?.messageUuid);
+    await db.updateFan(userUuid, { messages_since_last_step: 0 }); // restart the buffer
+    if (price === 0) {
+      await db.markPpvPurchased(userUuid, nextStep.id);
+      await db.updateFan(userUuid, { current_step: nextStep.step_number });
+    }
+    console.log(`[loop] offered PPV step ${nextStep.step_number} ($${(price / 100).toFixed(2)}) to ${userUuid}`);
+  }
+  done();
+}
+
+/** Suggested price + AI's slight adjustment, clamped to ±flex% and Fanvue's $3 min. */
+export function dynamicPrice(baseCents, adjustPct, flexPct = 15) {
+  if (!baseCents || baseCents <= 0) return 0; // free stays free
+  const flex = Math.max(0, Math.min(50, Number(flexPct) || 0));
+  const pct = Math.max(-flex, Math.min(flex, Number(adjustPct) || 0));
+  return Math.max(300, Math.round(baseCents * (1 + pct / 100)));
+}
+
+/** Check sent-but-unpurchased paid steps; mark purchased + handle completion. */
+async function checkPurchases(fan, settings) {
+  const progress = await db.progressFor(fan.uuid);
+  const pending = progress.filter((p) => p.status === 'sent' && p.price_cents > 0);
+  if (pending.length === 0) return;
+
+  const storyline = await db.getStoryline(fan.current_storyline_id);
+  const steps = storyline ? await db.getSteps(storyline.id) : [];
+
+  for (const p of pending) {
+    const step = steps.find((s) => s.id === p.step_id);
+    if (!step || !step.media_uuids?.length) continue;
+    const bought = await fanvue.hasPurchasedMedia(fan.uuid, step.media_uuids[0]);
+    if (bought) {
+      await db.markPpvPurchased(fan.uuid, step.id);
+      await db.updateFan(fan.uuid, {
+        current_step: Math.max(fan.current_step || 0, step.step_number),
+        total_spend_cents: (fan.total_spend_cents || 0) + (p.price_cents || 0),
+      });
+      console.log(`[loop] ${fan.uuid} purchased step ${step.step_number}`);
+
+      // Finished the whole progression?
+      const isLast = step.step_number === Math.max(...steps.map((s) => s.step_number));
+      if (isLast) {
+        // Enforce a gap of pure chatting before any new progression starts.
+        const buffer = settings?.new_progression_buffer_minutes ?? 60;
+        const allowedAt = new Date(Date.now() + buffer * 60_000).toISOString();
+        await db.updateFan(fan.uuid, { next_progression_allowed_at: allowedAt });
+        console.log(`[loop] ${fan.uuid} finished "${storyline.name}" — next progression after ${buffer}m`);
+
+        // In thinking mode the AI picks the next progression later; otherwise advance linearly.
+        if (!settings?.thinking_mode) {
+          const next = await db.nextStorylineAfter(storyline.order_index);
+          if (next) {
+            await db.updateFan(fan.uuid, { current_storyline_id: next.id, current_step: 0 });
+            console.log(`[loop] ${fan.uuid} advanced to "${next.name}"`);
+          }
+        }
+      }
+    }
+  }
+}
+
+async function hasOutstandingPaidStep(fan_uuid) {
+  const progress = await db.progressFor(fan_uuid);
+  return progress.some((p) => p.status === 'sent' && p.price_cents > 0);
+}
+
+const randInt = (a, b) => Math.floor(Math.random() * (b - a + 1)) + a;
+
+/** Append-only durable memory: add new facts, skip near-duplicates, cap total size. */
+function mergeFacts(existing, newFacts) {
+  if (!Array.isArray(newFacts) || newFacts.length === 0) return existing || '';
+  const lines = (existing || '').split('\n').map((l) => l.replace(/^-\s*/, '').trim()).filter(Boolean);
+  const seen = new Set(lines.map((l) => l.toLowerCase()));
+  for (const f of newFacts) {
+    const clean = (f || '').toString().trim();
+    if (clean && !seen.has(clean.toLowerCase())) { lines.push(clean); seen.add(clean.toLowerCase()); }
+  }
+  // Keep the most recent ~40 facts so memory stays rich but bounded.
+  const kept = lines.slice(-40);
+  return kept.map((l) => `- ${l}`).join('\n');
+}
