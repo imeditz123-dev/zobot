@@ -553,12 +553,21 @@ async function openChat(u){
   currentChat=u;renderInboxList();
   const f=FANS.find(x=>x.uuid===u);if(!f)return;
   renderThreadHead(f);
+  // Drop any thread body already on screen (previous fan's, or a stale re-append) so two
+  // chats can never render on top of each other.
+  document.querySelectorAll('#threadBody').forEach(el=>el.remove());
   const ms=await api('/fans/'+u+'/messages?live=1'); // pull the full current thread from Fanvue
   if(currentChat!==u)return; // user switched chats while loading
+  document.querySelectorAll('#threadBody').forEach(el=>el.remove()); // guard against a race during the await
   const body=document.createElement('div');body.className='thread-body';body.id='threadBody';
   body.dataset.count=ms.length;
   body.innerHTML=ms.map(m=>cbubble({...m,fan_uuid:u})).join('')||'<div style="margin:auto;color:var(--muted)">no messages yet</div>';
-  $('inboxThread').appendChild(body);requestAnimationFrame(()=>{body.scrollTop=body.scrollHeight;});
+  $('inboxThread').appendChild(body);
+  // Start pinned to the newest message (bottom). Set it now and again after paint so it
+  // sticks even once bubbles finish laying out.
+  body.scrollTop=body.scrollHeight;
+  requestAnimationFrame(()=>{body.scrollTop=body.scrollHeight;});
+  setTimeout(()=>{if(currentChat===u)body.scrollTop=body.scrollHeight;},60);
 }
 function renderThreadHead(f){
   const nm=fanName(f),existingBody=$('threadBody');
