@@ -20,6 +20,16 @@ const msgTime = (m) => m.sentAt || m.createdAt || m.created_at || null;
 const chatUserUuid = (c) => c.user?.uuid || c.userUuid || c.uuid;
 const chatName = (c) => c.user?.displayName || c.user?.handle || c.displayName || null;
 
+// A fan only counts as a genuine NEW SUB (auto-enable target in new_only mode) if their
+// chat's latest activity is fresh. Old subscribers the app is seeing for the first time
+// (e.g. during a sync or backlog scan) have stale activity and must NOT be auto-enabled.
+const NEW_SUB_FRESH_MS = 45 * 60 * 1000; // 45 min
+const isFreshSub = (chat) => {
+  const t = chat.lastMessage?.sentAt || chat.lastMessage?.createdAt;
+  if (!t) return false;
+  return Date.now() - new Date(t).getTime() < NEW_SUB_FRESH_MS;
+};
+
 /** One full pass over the most recently-active chats.
  *  Chats are returned newest-first, so anyone who just messaged is at the top —
  *  capping the scan keeps each cycle fast even with thousands of fans, and a fan
@@ -76,8 +86,9 @@ async function ingestChat(chat, settings, existing) {
   let fan = existing;
   if (!fan) {
     const start = await db.startingStoryline();
-    // "new_only" mode: a fan first seen NOW is brand new -> auto-enable the bot for them.
-    const autoOn = settings?.deployment_mode === 'new_only';
+    // "new_only" mode: auto-enable ONLY for genuinely new subs (fresh activity), never
+    // for old subscribers the app happens to be ingesting for the first time.
+    const autoOn = settings?.deployment_mode === 'new_only' && isFreshSub(chat);
     fan = await db.upsertFan(userUuid, { display_name: chatName(chat), current_storyline_id: start?.id || null, bot_enabled: autoOn });
     if (autoOn) console.log(`[loop] new fan ${chatName(chat) || userUuid} — auto-enabled (new-fans-only mode)`);
   } else if (chatName(chat) && !fan.display_name) {
@@ -105,7 +116,7 @@ export async function handleChat(chat, settings) {
     fan = await db.upsertFan(userUuid, {
       display_name: chatName(chat),
       current_storyline_id: start?.id || null,
-      bot_enabled: settings.deployment_mode === 'new_only', // auto-on only for brand-new fans in new-fans-only mode
+      bot_enabled: settings.deployment_mode === 'new_only' && isFreshSub(chat), // only genuinely new subs
     });
     console.log(`[loop] new fan ${fan.display_name || userUuid}`);
   }
