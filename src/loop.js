@@ -45,14 +45,15 @@ export async function runCycle() {
     for (const chat of chats) {
       try {
         const uuid = chatUserUuid(chat);
-        await ingestChat(chat, settings, existingFans.get(uuid));
-        // SPEED: only spend a reply cycle (getMessages + AI) on chats that actually have
-        // new fan activity — unread, or the fan sent the latest message. Everything else
-        // is skipped, so cycles stay fast even with thousands of fans.
-        const hasNew = chat.unreadMessagesCount > 0
-          || chat.isRead === false
-          || (chat.lastMessage?.senderUuid && chat.lastMessage.senderUuid === uuid);
-        if (botLive && hasNew) await handleChat(chat, settings);
+        const fan = await ingestChat(chat, settings, existingFans.get(uuid));
+        if (botLive && fan) {
+          // SPEED: only spend a reply cycle on chats with something to do —
+          // a new fan message, OR a brand-new (bot-enabled) fan still owed an opener.
+          const fanSaidLast = chat.lastMessage?.senderUuid === uuid;
+          const hasNew = chat.unreadMessagesCount > 0 || chat.isRead === false || fanSaidLast;
+          const needsOpener = settings.opener_enabled && fan.bot_enabled && !fan.opener_sent && !fanSaidLast;
+          if (hasNew || needsOpener) await handleChat(chat, settings);
+        }
       } catch (e) {
         console.error(`[loop] chat error: ${e.message}`);
       }
@@ -68,28 +69,29 @@ export async function runCycle() {
  *  Uses the lastMessage already in listChats — no extra API call. */
 async function ingestChat(chat, settings, existing) {
   const userUuid = chatUserUuid(chat);
-  if (!userUuid) return;
+  if (!userUuid) return null;
 
   // `existing` is passed in (batched); fall back to a lookup if not provided.
   if (existing === undefined) existing = await db.getFan(userUuid);
-  if (!existing) {
+  let fan = existing;
+  if (!fan) {
     const start = await db.startingStoryline();
     // "new_only" mode: a fan first seen NOW is brand new -> auto-enable the bot for them.
-    // Existing fans (already in the DB from a sync) keep bot_enabled=false, so people
-    // you've already talked to are left alone.
     const autoOn = settings?.deployment_mode === 'new_only';
-    await db.upsertFan(userUuid, { display_name: chatName(chat), current_storyline_id: start?.id || null, bot_enabled: autoOn });
+    fan = await db.upsertFan(userUuid, { display_name: chatName(chat), current_storyline_id: start?.id || null, bot_enabled: autoOn });
     if (autoOn) console.log(`[loop] new fan ${chatName(chat) || userUuid} — auto-enabled (new-fans-only mode)`);
-  } else if (chatName(chat) && !existing.display_name) {
+  } else if (chatName(chat) && !fan.display_name) {
     await db.updateFan(userUuid, { display_name: chatName(chat) });
+    fan = { ...fan, display_name: chatName(chat) };
   }
 
   const lm = chat.lastMessage;
-  if (!lm || !msgUuid(lm)) return;
+  if (!lm || !msgUuid(lm)) return fan;
   const fromFan = (lm.senderUuid ?? lm.sender?.uuid) === userUuid;
   // Bot-sent messages are already logged as 'bot'; the idempotent upsert skips dupes,
   // so this only adds NEW fan messages and messages you sent yourself in the Fanvue app.
   await db.logMessage(userUuid, fromFan ? 'fan' : 'creator', lm.text || lm.content || '', msgUuid(lm), lm.sentAt || lm.createdAt || null);
+  return fan;
 }
 
 export async function handleChat(chat, settings) {
