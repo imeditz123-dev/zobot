@@ -238,9 +238,11 @@
 
   <!-- ============ FANS (chat inbox) ============ -->
   <section class="page" id="page-fans">
-    <div class="sub" style="margin-bottom:10px">
-      <b>🧪 Whitelist mode:</b> the bot only talks to fans whose toggle is <span class="ok">ON</span>.
-      Flip a fan on to add them to your live test, then watch replies appear here in real time.
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+      <button class="ghost" id="filterAll" onclick="setFanFilter('all')">All chats</button>
+      <button class="ghost" id="filterOn" onclick="setFanFilter('on')">🤖 Bot enabled (<span id="enabledCount">0</span>)</button>
+      <input id="fanSearch" placeholder="🔎 search fans…" style="flex:1;min-width:160px;max-width:280px" oninput="renderInboxList()"/>
+      <span class="sub" style="margin:0">Click 🤖 Bot enabled to see/deactivate active fans.</span>
     </div>
     <div class="inbox">
       <div class="inbox-list" id="inboxList"></div>
@@ -513,16 +515,26 @@ async function loadFans(){
   renderInboxList();updateModePill();
   const cur=FANS.find(x=>x.uuid===currentChat);if(cur)renderThreadHead(cur);
 }
+let fanFilter='all';
+window.setFanFilter=v=>{fanFilter=v;
+  if($('filterAll'))$('filterAll').style.borderColor=v==='all'?'var(--accent)':'';
+  if($('filterOn'))$('filterOn').style.borderColor=v==='on'?'var(--accent)':'';
+  renderInboxList();};
 function renderInboxList(){
-  if(!FANS.length){$('inboxList').innerHTML='<div style="padding:16px"><small>No fans yet — sync your messages first.</small></div>';return;}
-  $('inboxList').innerHTML=FANS.map(f=>{
+  const enabled=FANS.filter(f=>f.bot_enabled);
+  if($('enabledCount'))$('enabledCount').textContent=enabled.length;
+  const q=($('fanSearch')?.value||'').toLowerCase().trim();
+  let list=fanFilter==='on'?enabled:FANS;
+  if(q)list=list.filter(f=>fanName(f).toLowerCase().includes(q)||(f.display_name||'').toLowerCase().includes(q));
+  if(!list.length){$('inboxList').innerHTML=`<div style="padding:16px"><small>${FANS.length?'No fans match.':'No fans yet — sync your messages first.'}</small></div>`;return;}
+  $('inboxList').innerHTML=list.map(f=>{
     const nm=fanName(f),last=f.last;
     const preview=last?`${roleLabel(last.role)?`<span class="lbl ${last.role}">${roleLabel(last.role)}: </span>`:''}${esc((last.content||'').slice(0,64))}`:'<span style="opacity:.55">no messages yet</span>';
     return `<div class="chatrow ${currentChat===f.uuid?'sel':''}" data-u="${f.uuid}">
       <div class="av">${esc(initial(nm))}</div>
       <div class="mid"><div class="nm">${esc(nm)} <span class="dotbot ${f.bot_enabled?'on':''}" title="${f.bot_enabled?'bot ON':'bot off'}"></span></div>
         <div class="last">${preview}</div><div class="act"></div></div>
-      <div class="rt"><span class="tm">${relTime(last?.created_at)}</span></div>
+      <div class="rt"><span class="tm">${relTime(last?.created_at)}</span>${f.bot_enabled?'<span class="dotbot on"></span>':''}</div>
     </div>`;
   }).join('');
   $('inboxList').querySelectorAll('.chatrow').forEach(el=>el.onclick=()=>openChat(el.dataset.u));

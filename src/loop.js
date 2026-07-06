@@ -44,8 +44,15 @@ export async function runCycle() {
 
     for (const chat of chats) {
       try {
-        await ingestChat(chat, settings, existingFans.get(chatUserUuid(chat)));
-        if (botLive) await handleChat(chat, settings);
+        const uuid = chatUserUuid(chat);
+        await ingestChat(chat, settings, existingFans.get(uuid));
+        // SPEED: only spend a reply cycle (getMessages + AI) on chats that actually have
+        // new fan activity — unread, or the fan sent the latest message. Everything else
+        // is skipped, so cycles stay fast even with thousands of fans.
+        const hasNew = chat.unreadMessagesCount > 0
+          || chat.isRead === false
+          || (chat.lastMessage?.senderUuid && chat.lastMessage.senderUuid === uuid);
+        if (botLive && hasNew) await handleChat(chat, settings);
       } catch (e) {
         console.error(`[loop] chat error: ${e.message}`);
       }
