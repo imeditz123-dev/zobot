@@ -11,6 +11,28 @@ export function stripEmojis(text) {
     .trim();
 }
 
+// --- Anti-repetition (deterministic backstop) ---
+function normalizeForCompare(s) {
+  return (s || '').toLowerCase().replace(EMOJI_RE, '').replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+}
+// Is `candidate` basically the same as something the bot already said (`priors`)?
+export function isTooSimilar(candidate, priors) {
+  const a = normalizeForCompare(candidate);
+  if (a.length < 6) return false;
+  const aw = new Set(a.split(' ').filter(Boolean));
+  for (const p of priors || []) {
+    const b = normalizeForCompare(p);
+    if (!b) continue;
+    if (a === b) return true;
+    if (a.length > 15 && (b.includes(a) || a.includes(b))) return true;
+    const bw = new Set(b.split(' ').filter(Boolean));
+    const inter = [...aw].filter((w) => bw.has(w)).length;
+    const uni = new Set([...aw, ...bw]).size;
+    if (uni > 0 && inter / uni > 0.55) return true; // >55% word overlap = a repeat
+  }
+  return false;
+}
+
 // Split newline-separated lines into separate messages so each gets its own typing
 // delay (models often cram two texts into one message with a line break).
 export function splitIntoMessages(messages, max = 3) {

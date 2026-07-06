@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -278,7 +278,10 @@ export async function handleChat(chat, settings) {
   const withinProgBuffer = fan.next_progression_allowed_at
     && new Date(fan.next_progression_allowed_at) > new Date() && (fan.current_step || 0) === 0
     && !decision.fan_requesting_content;
-  const stepToOffer = (onCooldown || decision.fan_declined_ppv || justAssigned || withinProgBuffer) ? null : nextStep;
+  // HARD gap: never send PPV back-to-back — require a few fan messages since the last
+  // one (unless they're explicitly begging for content). Stops content-dumping.
+  const ppvGapOk = (fan.messages_since_last_step || 0) >= 3 || decision.fan_requesting_content;
+  const stepToOffer = (onCooldown || decision.fan_declined_ppv || justAssigned || withinProgBuffer || !ppvGapOk) ? null : nextStep;
 
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
   // Pass the message we're replying to; if the fan sends another before we finish
@@ -348,6 +351,11 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid) {
   await db.updateFan(userUuid, { msgs_since_emoji: pol.counter });
   if (!settings.multi_message_enabled && msgs.length > 1) msgs = [msgs.join(' ')];
   msgs = msgs.filter((m) => m && m.trim());
+
+  // HARD anti-repeat: drop any message too similar to what the bot recently said.
+  const recentBot = await db.recentBotMessages(userUuid, 8);
+  msgs = msgs.filter((m) => !isTooSimilar(m, recentBot));
+  if (msgs.length === 0) { console.log(`[loop] all replies were repeats for ${userUuid} — skipping`); done(); return; }
 
   for (const text of msgs) {
     const typeSec = randInt(settings.reply_min_seconds, settings.reply_max_seconds);

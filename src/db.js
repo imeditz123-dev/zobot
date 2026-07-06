@@ -121,6 +121,17 @@ export async function recentMessages(fan_uuid, limit = 20) {
   return (data || []).reverse(); // oldest first
 }
 
+export async function recentBotMessages(fan_uuid, limit = 8) {
+  const { data } = await db
+    .from('messages')
+    .select('content')
+    .eq('fan_uuid', fan_uuid)
+    .eq('role', 'bot')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  return (data || []).map((r) => r.content).filter(Boolean);
+}
+
 export async function botSentUuids(fan_uuid) {
   const { data } = await db
     .from('messages')
