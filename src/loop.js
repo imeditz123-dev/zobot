@@ -452,10 +452,29 @@ async function checkPurchases(fan, settings) {
   const storyline = await db.getStoryline(fan.current_storyline_id);
   const steps = storyline ? await db.getSteps(storyline.id) : [];
 
+  // PRIMARY signal: pull the fan's recent messages and see which PPV messages we sent now
+  // have `purchasedAt` set (they bought/unlocked it). This is far more reliable than the
+  // inferred purchase-status endpoint, which was silently failing and making the bot nag
+  // paying fans about content they already opened.
+  let purchasedMsgUuids = new Set();
+  try {
+    const live = arr(await fanvue.getMessages(fan.uuid, 1, 50));
+    purchasedMsgUuids = new Set(
+      live.filter((m) => m.purchasedAt || m.purchased_at || m.isPurchased || m.pricing?.USD?.purchasedAt)
+        .map((m) => msgUuid(m)));
+  } catch (e) {
+    console.warn(`[loop] purchase scan failed for ${fan.uuid}: ${e.message}`);
+  }
+
   for (const p of pending) {
     const step = steps.find((s) => s.id === p.step_id);
-    if (!step || !step.media_uuids?.length) continue;
-    const bought = await fanvue.hasPurchasedMedia(fan.uuid, step.media_uuids[0]);
+    if (!step) continue;
+    // Confirmed if the exact PPV message we sent is now purchased; fall back to the media
+    // endpoint only if we couldn't match the message.
+    let bought = p.fanvue_message_uuid && purchasedMsgUuids.has(p.fanvue_message_uuid);
+    if (!bought && step.media_uuids?.length) {
+      bought = await fanvue.hasPurchasedMedia(fan.uuid, step.media_uuids[0]);
+    }
     if (bought) {
       await db.markPpvPurchased(fan.uuid, step.id);
       await db.updateFan(fan.uuid, {
