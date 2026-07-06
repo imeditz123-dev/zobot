@@ -157,14 +157,80 @@ async function decideGemini(system) {
   throw lastErr;
 }
 
-/** Returns a normalized decision. `messages` is always an array of non-empty strings. */
+// ---------- provider: OpenRouter (UNCENSORED fallback, allows NSFW) ----------
+// Used only when the primary model refuses/blocks an explicit message. OpenRouter hosts
+// uncensored roleplay models, so this is the "last resort that always answers" in the chain.
+async function decideOpenRouter(system) {
+  const schemaHint =
+    '\n\nRespond with ONLY a JSON object (no prose, no code fences) containing these keys: ' +
+    Object.keys(DECISION_SCHEMA).join(', ') +
+    '. "messages" is an array of 1-2 short strings to send to the fan.';
+  const res = await withRetry(() =>
+    fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.openrouter.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.openrouter.model,
+        temperature: 0.9,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: system + schemaHint },
+          { role: 'user', content: 'Continue the conversation now based on everything above. Reply as JSON only.' },
+        ],
+      }),
+    }).then(async (r) => {
+      if (!r.ok) throw new Error(`openrouter ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      return r.json();
+    }));
+  const content = res.choices?.[0]?.message?.content || '';
+  // Tolerate code fences / stray text around the JSON.
+  const json = content.replace(/```json|```/g, '').trim();
+  const start = json.indexOf('{'), end = json.lastIndexOf('}');
+  return JSON.parse(start >= 0 ? json.slice(start, end + 1) : json);
+}
+
+// Pull a clean 1-2 item messages array out of a raw provider decision.
+function normalizeMessages(raw) {
+  if (!raw) return [];
+  const m = Array.isArray(raw.messages) ? raw.messages : (raw.reply ? [raw.reply] : []);
+  return m.map((x) => (x || '').toString().trim()).filter(Boolean).slice(0, 2);
+}
+
+/**
+ * Returns a normalized decision. `messages` is always an array of non-empty strings.
+ * Provider fallback chain: primary (Gemini/Claude) -> if it refuses or returns nothing
+ * (content filter), escalate to the UNCENSORED OpenRouter model that allows NSFW.
+ */
 export async function decide(ctx) {
   const system = buildSystem(ctx);
-  const raw = config.llmProvider === 'anthropic' ? await decideAnthropic(system) : await decideGemini(system);
 
-  // Normalize: tolerate a single `reply` string, ensure a clean messages array.
-  let messages = Array.isArray(raw.messages) ? raw.messages : (raw.reply ? [raw.reply] : []);
-  messages = messages.map((m) => (m || '').toString().trim()).filter(Boolean).slice(0, 2);
+  // 1) Primary provider.
+  let raw, primaryErr;
+  try {
+    raw = config.llmProvider === 'anthropic' ? await decideAnthropic(system) : await decideGemini(system);
+  } catch (e) {
+    primaryErr = e;
+    console.warn(`[brain] primary provider blocked/failed: ${String(e?.message || '').slice(0, 140)}`);
+  }
+  let messages = normalizeMessages(raw);
+
+  // 2) Uncensored fallback — only if the primary produced NOTHING (blocked/refused) and a
+  //    key is configured. This is what keeps the bot answering explicit fans.
+  if (messages.length === 0 && config.openrouter.apiKey) {
+    console.warn('[brain] escalating to uncensored fallback (OpenRouter) — primary said nothing');
+    try {
+      const orRaw = await decideOpenRouter(system);
+      const orMsgs = normalizeMessages(orRaw);
+      if (orMsgs.length > 0) { raw = orRaw; messages = orMsgs; }
+    } catch (e) {
+      console.warn(`[brain] uncensored fallback failed: ${String(e?.message || '').slice(0, 140)}`);
+    }
+  }
+
+  if (!raw) throw primaryErr || new Error('all LLM providers failed');
   return { ...raw, messages };
 }
 

@@ -32,6 +32,13 @@ export const config = {
     fallbackModels: (process.env.GEMINI_FALLBACK_MODELS || 'gemini-2.5-flash-lite')
       .split(',').map((s) => s.trim()).filter(Boolean),
   },
+  // FINAL fallback for NSFW: if Gemini refuses/blocks an explicit message, escalate to an
+  // uncensored model on OpenRouter that allows adult content. Only used if a key is set.
+  openrouter: {
+    apiKey: process.env.OPENROUTER_API_KEY || '',
+    // Uncensored / roleplay models that allow NSFW. Override via OPENROUTER_MODEL.
+    model: process.env.OPENROUTER_MODEL || 'sao10k/l3.3-euryale-70b',
+  },
   supabase: {
     url: required('SUPABASE_URL'),
     serviceRoleKey: required('SUPABASE_SERVICE_ROLE_KEY'),
