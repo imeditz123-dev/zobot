@@ -237,7 +237,7 @@ export async function handleChat(chat, settings) {
   const ppv_availability = coolNow
     ? `PPV is ON COOLDOWN for this fan (they declined or ignored a paid unlock). Do NOT offer, mention, or hint at paid content — just chat like a normal person and rebuild rapport.`
     : outstandingPaid
-      ? `You ALREADY sent a PAID PPV that this fan has NOT opened/unlocked yet. Do NOT send or offer any new content. If it feels natural you may ONCE gently nudge them to open what you sent (e.g. "did u open what i sent u 👀" / "lemme know what u think when u unlock it") — but don't beg or repeat it. Otherwise just keep chatting.`
+      ? `You sent a PAID PPV a moment ago and our records don't yet show it opened. Do NOT send or offer NEW content right now. You MAY, at most once and ONLY if it flows naturally, softly check in ("lemme know what u think 👀") — but NEVER accuse them of not opening it, never say "you still haven't opened what i sent," and never imply they're cheap or haven't paid. This fan may well have already bought it (records can lag), and they've spent $${((fan.total_spend_cents || 0) / 100).toFixed(2)} with you — treat them warmly. If in doubt, just keep chatting normally.`
       : !nextStep
         ? 'No further PPV steps are available for this fan right now.'
         : sinceStep < suggested
