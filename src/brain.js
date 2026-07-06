@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -121,6 +121,16 @@ async function decideAnthropic(system) {
   return toolUse.input;
 }
 
+// Turn OFF Gemini's content filters — this is an adult (18+) creator platform, and the
+// default filters block explicit fan messages, which made the bot go SILENT on the
+// horniest / most ready-to-spend fans. BLOCK_NONE is the most permissive allowed.
+const SAFETY_SETTINGS = [
+  HarmCategory.HARM_CATEGORY_HARASSMENT,
+  HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+  HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+  HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+].map((category) => ({ category, threshold: HarmBlockThreshold.BLOCK_NONE }));
+
 // ---------- provider: Gemini Flash (default, cheap+fast) ----------
 async function decideGemini(system) {
   const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
@@ -135,7 +145,7 @@ async function decideGemini(system) {
   let lastErr;
   for (const modelName of models) {
     try {
-      const model = genAI.getGenerativeModel({ model: modelName, systemInstruction: system, generationConfig });
+      const model = genAI.getGenerativeModel({ model: modelName, systemInstruction: system, generationConfig, safetySettings: SAFETY_SETTINGS });
       const res = await withRetry(() => model.generateContent('Continue the conversation now based on everything above.'));
       if (modelName !== config.gemini.model) console.warn(`[brain] used fallback model ${modelName}`);
       return JSON.parse(res.response.text());

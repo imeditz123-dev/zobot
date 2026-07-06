@@ -222,13 +222,27 @@ export async function handleChat(chat, settings) {
   const onCooldown = fan.ppv_cooldown_until && new Date(fan.ppv_cooldown_until) > new Date();
   const sinceStep = (fan.messages_since_last_step || 0) + 1;
   const suggested = nextStep?.buffer_messages ?? 0;
-  const ppv_availability = onCooldown
-    ? `PPV is ON COOLDOWN for this fan (they recently declined). Do NOT offer or mention paid content — just chat and build rapport.`
-    : !nextStep
-      ? 'No further PPV steps are available for this fan right now.'
-      : sinceStep < suggested
-        ? `PPV is available, but the suggested pacing is ~${suggested} fan messages since the last step and only ${sinceStep} have passed. Prefer to wait unless the fan is actively asking for content.`
-        : 'PPV offers are allowed if the moment is right.';
+  // Is there a PAID step we already sent that they haven't opened/bought? If so we must
+  // NOT advance the storyline — we wait on this one (remind gently, then cool down).
+  const outstandingPaid = await hasOutstandingPaidStep(userUuid);
+  // After a few fan messages with the paid PPV still unopened, stop nudging and cool
+  // down to pure rapport (treat as a soft decline) so we're never pushy.
+  if (outstandingPaid && sinceStep >= 4 && !onCooldown) {
+    const until = new Date(Date.now() + (settings.ppv_cooldown_minutes || 60) * 60_000).toISOString();
+    await db.updateFan(userUuid, { ppv_cooldown_until: until });
+    fan.ppv_cooldown_until = until;
+    console.log(`[loop] ${userUuid} ignored paid PPV for ${sinceStep} msgs — cooldown, back to rapport`);
+  }
+  const coolNow = fan.ppv_cooldown_until && new Date(fan.ppv_cooldown_until) > new Date();
+  const ppv_availability = coolNow
+    ? `PPV is ON COOLDOWN for this fan (they declined or ignored a paid unlock). Do NOT offer, mention, or hint at paid content — just chat like a normal person and rebuild rapport.`
+    : outstandingPaid
+      ? `You ALREADY sent a PAID PPV that this fan has NOT opened/unlocked yet. Do NOT send or offer any new content. If it feels natural you may ONCE gently nudge them to open what you sent (e.g. "did u open what i sent u 👀" / "lemme know what u think when u unlock it") — but don't beg or repeat it. Otherwise just keep chatting.`
+      : !nextStep
+        ? 'No further PPV steps are available for this fan right now.'
+        : sinceStep < suggested
+          ? `PPV is available, but the suggested pacing is ~${suggested} fan messages since the last step and only ${sinceStep} have passed. Prefer to wait unless the fan is actively asking for content.`
+          : 'PPV offers are allowed if the moment is right.';
 
   // ---- DECIDE ----
   const decision = await decide({
@@ -241,6 +255,15 @@ export async function handleChat(chat, settings) {
     availableProgressions,
     fan, history, storyline, steps, nextStep, ppv_availability,
   });
+
+  // If the model produced NO messages (e.g. a content filter blocked the reply), do NOT
+  // mark this fan message as handled — otherwise the bot goes permanently silent on this
+  // fan. Bail here so the next cycle retries instead. (Safety filters are now off, so this
+  // should be rare/transient.)
+  if (!decision.messages || decision.messages.length === 0) {
+    console.warn(`[loop] empty AI reply for ${userUuid} — NOT marking handled, will retry next cycle`);
+    return;
+  }
 
   // ---- THINKING MODE: begin a progression when the AI judges it's time ----
   let justAssigned = false;
@@ -294,7 +317,10 @@ export async function handleChat(chat, settings) {
   // HARD gap: never send PPV back-to-back — require a few fan messages since the last
   // one (unless they're explicitly begging for content). Stops content-dumping.
   const ppvGapOk = (fan.messages_since_last_step || 0) >= 3 || decision.fan_requesting_content;
-  const stepToOffer = (onCooldown || decision.fan_declined_ppv || justAssigned || withinProgBuffer || !ppvGapOk) ? null : nextStep;
+  // Never send a NEW step while a paid one is still unopened (outstandingPaid) — that's
+  // what caused the bot to march through the whole progression with zero purchases.
+  const stepToOffer = (coolNow || outstandingPaid || decision.fan_declined_ppv || justAssigned || withinProgBuffer || !ppvGapOk)
+    ? null : nextStep;
 
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
   // Pass the message we're replying to; if the fan sends another before we finish
