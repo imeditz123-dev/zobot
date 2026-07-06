@@ -126,7 +126,6 @@ export async function handleChat(chat, settings) {
   // whitelist AND new_only both gate on the per-fan toggle; new_only just auto-flips
   // that toggle ON the moment a brand-new fan appears (existing fans stay off).
   if ((settings.deployment_mode === 'whitelist' || settings.deployment_mode === 'new_only') && !fan.bot_enabled) return;
-  if (fan.human_takeover_until && new Date(fan.human_takeover_until) > new Date()) return;
 
   // ---- READ MESSAGES ----
   const msgRes = await fanvue.getMessages(userUuid, 1, 30);
@@ -143,6 +142,19 @@ export async function handleChat(chat, settings) {
   // absolute-newest message — otherwise an auto-message on top blocks the reply.)
   const fanMsgs = sorted.filter((m) => msgIsFromFan(m, userUuid));
   const newestFan = fanMsgs[fanMsgs.length - 1] || null;
+
+  // ---- HUMAN TAKEOVER: pause until the fan replies ----
+  // When YOU send a manual message the bot pauses. It stays paused as long as YOUR message
+  // is the newest — i.e. until the FAN responds. Once their message is newest again, the
+  // pause clears and the bot resumes. This is what stops the bot replying on top of you.
+  if (fan.human_takeover_until && new Date(fan.human_takeover_until) > new Date()) {
+    if (msgIsFromFan(newest, userUuid)) {
+      await db.updateFan(userUuid, { human_takeover_until: null });
+      fan.human_takeover_until = null;
+    } else {
+      return; // still your turn — the fan hasn't replied yet
+    }
+  }
 
   // ---- NEW-FAN OPENER ----
   // Fan has NEVER sent a message (only the automated welcome). Wait the delay, then
@@ -197,15 +209,31 @@ export async function handleChat(chat, settings) {
   // Progressions the AI can choose from (thinking mode).
   const withSteps = await db.listStorylinesWithSteps();
   const progressRows = await db.progressFor(userUuid);
-  // A step is "delivered" once it's been sent OR purchased (bot OR manual/reconciled) —
-  // we never re-send it. nextStep = where this fan LEFT OFF (first undelivered step).
-  const deliveredStepIds = new Set(progressRows.filter((p) => p.status === 'sent' || p.status === 'purchased').map((p) => p.step_id));
+  const purchasedIds = new Set(progressRows.filter((p) => p.status === 'purchased').map((p) => p.step_id));
+  const sentIds = new Set(progressRows.filter((p) => p.status === 'sent').map((p) => p.step_id));
+  // Media this fan has ALREADY received — including content you sent them MANUALLY before the
+  // bot was enabled — so we never re-send a progression an old fan already got.
+  const { received: receivedMedia } = await db.fanMediaHistory(userUuid);
+  // A step is DONE (never send again) if: they bought it, it's a FREE gift already sent, or
+  // its media was delivered to them outside the bot (manual progression on an old fan).
+  const stepDone = (s) => {
+    if (purchasedIds.has(s.id)) return true;
+    if ((s.price_cents || 0) === 0 && sentIds.has(s.id)) return true;
+    if (!sentIds.has(s.id) && !purchasedIds.has(s.id)
+        && s.media_uuids?.length && s.media_uuids.every((u) => receivedMedia.has(u))) return true;
+    return false;
+  };
+  const deliveredStepIds = new Set(steps.filter(stepDone).map((s) => s.id));
+  // nextStep = first step they haven't completed. A PAID step we sent but they DIDN'T buy is
+  // NOT "done", so nextStep stays on it — we retry the SAME step later, we don't skip ahead.
   const nextStep = steps.find((s) => !deliveredStepIds.has(s.id)) || null;
+  const isResendStep = Boolean(nextStep && sentIds.has(nextStep.id)); // sent before, still not unlocked
   const availableProgressions = withSteps
     .filter((s) => s.active !== false)
     .map((s) => ({
       id: s.id, name: s.name, tier: s.tier,
-      // completed = every step delivered (so a finished progression is never restarted).
+      // completed = every step DONE. A sent-but-unbought paid step keeps the progression
+      // "not completed" so a NEW one won't start until they finish (buy) this one.
       completed: s.steps.length > 0 && s.steps.every((st) => deliveredStepIds.has(st.id)),
     }));
 
@@ -218,31 +246,34 @@ export async function handleChat(chat, settings) {
     console.log(`[loop] ${userUuid} completed "${storyline.name}" — next progression after ${buf}m`);
   }
 
-  // ---- PPV AVAILABILITY (cooldown is a HARD block; buffer is advisory) ----
-  const onCooldown = fan.ppv_cooldown_until && new Date(fan.ppv_cooldown_until) > new Date();
+  // ---- PPV PACING / COOLDOWN / RETRY ----
   const sinceStep = (fan.messages_since_last_step || 0) + 1;
   const suggested = nextStep?.buffer_messages ?? 0;
-  // Is there a PAID step we already sent that they haven't opened/bought? If so we must
-  // NOT advance the storyline — we wait on this one (remind gently, then cool down).
-  const outstandingPaid = await hasOutstandingPaidStep(userUuid);
-  // After a few fan messages with the paid PPV still unopened, stop nudging and cool
-  // down to pure rapport (treat as a soft decline) so we're never pushy.
-  if (outstandingPaid && sinceStep >= 4 && !onCooldown) {
+  const cdDate = fan.ppv_cooldown_until ? new Date(fan.ppv_cooldown_until) : null;
+  let coolNow = cdDate && cdDate > new Date();
+  const cooledAlready = cdDate && cdDate <= new Date(); // a cooldown ran and has now expired
+  // Paid step sent + ignored a few messages, no cooldown yet -> start a rapport/shy break
+  // BEFORE we ever re-try the same step.
+  if (isResendStep && !coolNow && !cdDate && sinceStep >= 4) {
     const until = new Date(Date.now() + (settings.ppv_cooldown_minutes || 60) * 60_000).toISOString();
     await db.updateFan(userUuid, { ppv_cooldown_until: until });
     fan.ppv_cooldown_until = until;
-    console.log(`[loop] ${userUuid} ignored paid PPV for ${sinceStep} msgs — cooldown, back to rapport`);
+    coolNow = true;
+    console.log(`[loop] ${userUuid} ignored paid PPV ${sinceStep} msgs — cooldown -> shy rapport`);
   }
-  const coolNow = fan.ppv_cooldown_until && new Date(fan.ppv_cooldown_until) > new Date();
+  // After the cooldown expires we may RE-SEND the same locked step they skipped.
+  const resendAllowed = isResendStep && !coolNow && cooledAlready;
   const ppv_availability = coolNow
-    ? `PPV is ON COOLDOWN for this fan (they declined or ignored a paid unlock). Do NOT offer, mention, or hint at paid content — just chat like a normal person and rebuild rapport.`
-    : outstandingPaid
-      ? `You sent a PAID PPV a moment ago and our records don't yet show it opened. Do NOT send or offer NEW content right now. You MAY, at most once and ONLY if it flows naturally, softly check in ("lemme know what u think 👀") — but NEVER accuse them of not opening it, never say "you still haven't opened what i sent," and never imply they're cheap or haven't paid. This fan may well have already bought it (records can lag), and they've spent $${((fan.total_spend_cents || 0) / 100).toFixed(2)} with you — treat them warmly. If in doubt, just keep chatting normally.`
-      : !nextStep
-        ? 'No further PPV steps are available for this fan right now.'
-        : sinceStep < suggested
-          ? `PPV is available, but the suggested pacing is ~${suggested} fan messages since the last step and only ${sinceStep} have passed. Prefer to wait unless the fan is actively asking for content.`
-          : 'PPV offers are allowed if the moment is right.';
+    ? `PPV is ON COOLDOWN (they declined or ignored a paid unlock). Do NOT offer, mention, or hint at paid content. Switch into a sweet, SHY, innocent-girl vibe — a little bashful, soft, with the occasional light playful tease, but mostly just rebuild rapport and connection. No selling at all right now.`
+    : resendAllowed
+      ? `They were sent this locked content before but never unlocked it. You may give them ANOTHER chance at the SAME content now if the moment feels right — flirt it up and re-offer it (set offer_next_ppv true). Don't be pushy; if they're not into it, just keep chatting.`
+      : isResendStep
+        ? `You sent a PAID PPV recently that isn't unlocked yet. Do NOT resend or offer new content. You MAY at most once softly check in ("lemme know what u think 👀") — but NEVER accuse them of not opening it or imply they're cheap. They've spent $${((fan.total_spend_cents || 0) / 100).toFixed(2)} with you; be warm. Otherwise just chat.`
+        : !nextStep
+          ? 'No further PPV steps are available for this fan right now.'
+          : sinceStep < suggested
+            ? `PPV is available, but suggested pacing is ~${suggested} fan messages since the last step and only ${sinceStep} have passed. Prefer to wait unless the fan is actively asking for content.`
+            : 'PPV offers are allowed if the moment is right.';
 
   // ---- DECIDE ----
   const decision = await decide({
@@ -317,9 +348,11 @@ export async function handleChat(chat, settings) {
   // HARD gap: never send PPV back-to-back — require a few fan messages since the last
   // one (unless they're explicitly begging for content). Stops content-dumping.
   const ppvGapOk = (fan.messages_since_last_step || 0) >= 3 || decision.fan_requesting_content;
-  // Never send a NEW step while a paid one is still unopened (outstandingPaid) — that's
-  // what caused the bot to march through the whole progression with zero purchases.
-  const stepToOffer = (coolNow || outstandingPaid || decision.fan_declined_ppv || justAssigned || withinProgBuffer || !ppvGapOk)
+  // A freshly-sent paid step that's still pending (isResendStep but not yet past a cooldown)
+  // must NOT be re-sent — the bot nudges instead. Once the cooldown has passed, resendAllowed
+  // lets the SAME step go out again. Fresh (never-sent) steps offer normally.
+  const stepToOffer = (coolNow || decision.fan_declined_ppv || justAssigned || withinProgBuffer || !ppvGapOk
+    || (isResendStep && !resendAllowed))
     ? null : nextStep;
 
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
@@ -338,6 +371,19 @@ async function newestFanMsgUuid(userUuid) {
     fanMsgs.sort((a, b) => new Date(msgTime(a) || 0) - new Date(msgTime(b) || 0));
     return msgUuid(fanMsgs[fanMsgs.length - 1]);
   } catch { return null; }
+}
+
+/** True if YOU (the creator) just sent a manual message — so an in-flight bot reply should
+ *  abort instead of stacking on top of what you typed. */
+async function creatorJustInterrupted(userUuid) {
+  try {
+    const res = await fanvue.getMessages(userUuid, 1, 5);
+    const sorted = arr(res).sort((a, b) => new Date(msgTime(a) || 0) - new Date(msgTime(b) || 0));
+    const newest = sorted[sorted.length - 1];
+    if (!newest || msgIsFromFan(newest, userUuid) || isAutomated(newest)) return false;
+    const ours = await db.botSentUuids(userUuid);
+    return !ours.has(msgUuid(newest)); // outgoing, not automated, not sent by the bot = you
+  } catch { return false; }
 }
 
 /** New-fan opener follow-up — only if the fan STILL hasn't replied. */
@@ -370,6 +416,8 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid) {
     if (f?.human_takeover_until && new Date(f.human_takeover_until) > new Date()) return 'human took over';
     const newest = await newestFanMsgUuid(userUuid);
     if (replyToUuid && newest && newest !== replyToUuid) return 'fan sent another message';
+    // You typed a manual message mid-send -> abort so the bot never stacks on top of you.
+    if (await creatorJustInterrupted(userUuid)) return 'creator sent a manual message';
     return null;
   };
 
@@ -425,7 +473,7 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid) {
     });
     await db.recordPpvSent(userUuid, nextStep.id, price, ppv?.messageUuid);
     await db.logMessage(userUuid, 'bot', `📎 [PPV step ${nextStep.step_number}${price ? ' $' + (price / 100).toFixed(2) : ' FREE'}] ${nextStep.teaser || ''}`, ppv?.messageUuid);
-    await db.updateFan(userUuid, { messages_since_last_step: 0 }); // restart the buffer
+    await db.updateFan(userUuid, { messages_since_last_step: 0, ppv_cooldown_until: null }); // restart buffer + retry cycle
     if (price === 0) {
       await db.markPpvPurchased(userUuid, nextStep.id);
       await db.updateFan(userUuid, { current_step: nextStep.step_number });
