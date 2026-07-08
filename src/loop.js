@@ -196,10 +196,32 @@ export async function handleChat(chat, settings) {
   // several texts in a row) so the burst is all in context. Idempotent by uuid.
   const lastIdx = fan.last_fan_message_uuid
     ? sorted.findIndex((m) => msgUuid(m) === fan.last_fan_message_uuid) : -1;
+  const newMediaUuids = [];
   for (let i = lastIdx + 1; i < sorted.length; i++) {
     if (msgIsFromFan(sorted[i], userUuid)) {
       await db.logMessage(userUuid, 'fan', msgText(sorted[i]), msgUuid(sorted[i]));
+      // Did the fan attach a photo/video? Collect its media so we can "see" it below.
+      if (sorted[i].hasMedia || sorted[i].mediaUuids?.length) {
+        for (const u of sorted[i].mediaUuids || []) newMediaUuids.push(u);
+      }
     }
+  }
+
+  // ---- "SEE" A PHOTO THE FAN SENT ----
+  // Fanvue's getMedia returns an auto-generated text description of the image, so we can react
+  // to what they actually sent instead of complimenting blindly.
+  let fanMediaNote = '';
+  if (newMediaUuids.length) {
+    const descs = [];
+    for (const u of newMediaUuids.slice(0, 3)) {
+      try {
+        const md = await fanvue.getMedia(u);
+        if (md?.description) descs.push(md.description.trim());
+        else descs.push('(a photo/video — no description available)');
+      } catch (e) { console.warn(`[loop] getMedia failed (${u}): ${e.message}`); }
+    }
+    fanMediaNote = descs.join(' || ').slice(0, 700);
+    if (fanMediaNote) console.log(`[loop] ${userUuid} sent media — description fetched`);
   }
 
   const storyline = await db.getStoryline(fan.current_storyline_id);
@@ -285,6 +307,7 @@ export async function handleChat(chat, settings) {
     thinking_mode: settings.thinking_mode,
     availableProgressions,
     fan, history, storyline, steps, nextStep, ppv_availability,
+    fan_media_note: fanMediaNote,
   };
   const decision = await decide(decideCtx);
   // Closure so sendReply can ask for a fresh, non-repetitive reply if everything it produced

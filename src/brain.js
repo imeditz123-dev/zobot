@@ -98,14 +98,23 @@ function buildSystem(ctx) {
     available_progressions: progList,
     thinking_mode_note: thinkingNote,
   });
+  // The fan just sent a photo/video — give the bot Fanvue's description so it reacts to the
+  // ACTUAL image instead of complimenting blindly.
+  let sys = base;
+  if (ctx.fan_media_note) {
+    sys += `\n\n## 📸 THE FAN JUST SENT YOU A PHOTO/VIDEO — react to it!\nWhat's actually in it: "${ctx.fan_media_note}"\n` +
+      `Acknowledge the photo naturally and specifically based on what you can see (their face, ` +
+      `setting, vibe). This is the ONE time physical compliments are earned — but keep it real, not ` +
+      `over the top. Do NOT ignore that they sent it and just carry on with your own agenda.`;
+  }
   // On a regenerate pass, hard-ban the lines that just got rejected as repeats.
   if (ctx.avoid?.length) {
-    return base + '\n\n## ⛔⛔ HARD BAN (you just tried these and they were REJECTED as repetitive)\n' +
+    sys += '\n\n## ⛔⛔ HARD BAN (you just tried these and they were REJECTED as repetitive)\n' +
       'Do NOT reuse ANY word, phrase, structure, theme, or image from these. No "' +
       '?" copy of the same template, no repeating a metaphor. Write something COMPLETELY different, ' +
       'shorter, fresh:\n' + ctx.avoid.map((l) => `- ${l}`).join('\n');
   }
-  return base;
+  return sys;
 }
 
 // ---------- provider: Anthropic (Claude) ----------
