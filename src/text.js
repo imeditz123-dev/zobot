@@ -76,6 +76,12 @@ export function tameElongation(text) {
     .trim();
 }
 
+// Is this message ABOUT being a bot / AI / real person? Used both to detect a fan accusation
+// and to stop the bot from randomly bringing up "you think im a bot" when nobody asked.
+export function mentionsBotTopic(text) {
+  return /\b(a bot|is this a bot|u a bot|ur a bot|youre a bot|you're a bot|chat ?bot|chat box|automated|auto.?reply|a\.?i\.?|\bai\b|robot|real person|are u real|are you real|is this real|talking to a real|is this a person)\b/i.test(text || '');
+}
+
 // Does this message ask the fan for their name? Used to BLOCK the bot from re-asking a name
 // it already knows (a classic "you're a bot" giveaway).
 export function asksForName(text) {

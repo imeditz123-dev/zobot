@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide, describeMedia } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -396,10 +396,15 @@ export async function handleChat(chat, settings) {
     || (isResendStep && !resendAllowed))
     ? null : nextStep;
 
+  // Did the fan ACTUALLY bring up bots/AI recently? If not, the bot must not randomly defend
+  // itself ("u think im a bot?") — that plants the idea and it kept doing it out of nowhere.
+  const fanAccusedBot = sorted.filter((m) => msgIsFromFan(m, userUuid)).slice(-4)
+    .some((m) => mentionsBotTopic(msgText(m)));
+
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
   // Pass the message we're replying to; if the fan sends another before we finish
   // "reading + typing", we abort and let the next cycle reply to everything at once.
-  sendReply(userUuid, decision, stepToOffer, settings, msgUuid(newestFan), regenerate).catch((e) =>
+  sendReply(userUuid, decision, stepToOffer, settings, msgUuid(newestFan), regenerate, fanAccusedBot).catch((e) =>
     console.error(`[loop] send failed (${userUuid}): ${e.message}`));
 }
 
@@ -449,7 +454,7 @@ async function sendOpener(userUuid, settings) {
  * typing delay before EACH message (supports 1-2 messages), then the optional PPV.
  * Re-checks human takeover before every send so you can always cut in.
  */
-async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, regenerate) {
+async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, regenerate, fanAccusedBot) {
   // Stop this reply if YOU took over, OR the fan sent a newer message (they're still
   // typing) — in which case the next cycle replies to the whole burst at once.
   const shouldAbort = async () => {
@@ -494,6 +499,8 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
     }).map((m) => m.trim()).filter(Boolean);
     // If we already know their name, NEVER send a message asking for it again.
     if (hasName) out = out.filter((m) => !asksForName(m));
+    // Don't randomly bring up being a bot/AI unless the fan JUST accused you.
+    if (!fanAccusedBot) out = out.filter((m) => !mentionsBotTopic(m));
     if (dropRepeats) out = out.filter((m) => !isTooSimilar(m, recentBot));
     return out;
   };
