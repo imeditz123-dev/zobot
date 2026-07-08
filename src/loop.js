@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -276,7 +276,7 @@ export async function handleChat(chat, settings) {
             : 'PPV offers are allowed if the moment is right.';
 
   // ---- DECIDE ----
-  const decision = await decide({
+  const decideCtx = {
     bot_name: settings.bot_name,
     persona: settings.persona,
     style_guide: settings.style_guide,
@@ -285,7 +285,11 @@ export async function handleChat(chat, settings) {
     thinking_mode: settings.thinking_mode,
     availableProgressions,
     fan, history, storyline, steps, nextStep, ppv_availability,
-  });
+  };
+  const decision = await decide(decideCtx);
+  // Closure so sendReply can ask for a fresh, non-repetitive reply if everything it produced
+  // duplicates recent lines (avoids going silent while still killing repetition).
+  const regenerate = (avoid) => decide({ ...decideCtx, avoid });
 
   // If the model produced NO messages (e.g. a content filter blocked the reply), do NOT
   // mark this fan message as handled — otherwise the bot goes permanently silent on this
@@ -358,7 +362,7 @@ export async function handleChat(chat, settings) {
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
   // Pass the message we're replying to; if the fan sends another before we finish
   // "reading + typing", we abort and let the next cycle reply to everything at once.
-  sendReply(userUuid, decision, stepToOffer, settings, msgUuid(newestFan)).catch((e) =>
+  sendReply(userUuid, decision, stepToOffer, settings, msgUuid(newestFan), regenerate).catch((e) =>
     console.error(`[loop] send failed (${userUuid}): ${e.message}`));
 }
 
@@ -408,7 +412,7 @@ async function sendOpener(userUuid, settings) {
  * typing delay before EACH message (supports 1-2 messages), then the optional PPV.
  * Re-checks human takeover before every send so you can always cut in.
  */
-async function sendReply(userUuid, decision, nextStep, settings, replyToUuid) {
+async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, regenerate) {
   // Stop this reply if YOU took over, OR the fan sent a newer message (they're still
   // typing) — in which case the next cycle replies to the whole burst at once.
   const shouldAbort = async () => {
@@ -430,19 +434,48 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid) {
   let stop = await shouldAbort();
   if (stop) { console.log(`[loop] abort ${userUuid} (${stop})`); done(); return; }
 
-  // Emoji policy (exact pacing via per-fan counter) + multi-message toggle.
   const fanRow = await db.getFan(userUuid);
-  const pol = applyEmojiPolicyStateful(
-    splitIntoMessages(decision.messages || []), settings.emoji_frequency, fanRow?.msgs_since_emoji || 0);
-  let msgs = pol.messages;
+  const recentBot = await db.recentBotMessages(userUuid, 10);
+  const lastBot = recentBot[0]; // most recent bot line (recentBotMessages is newest-first)
+
+  const name = (fanRow?.known_name || '').trim();
+  const hasName = name.length > 1 && name.toLowerCase() !== 'unknown';
+  const lineHasName = (s) => hasName && s.toLowerCase().includes(name.toLowerCase());
+
+  // Turn a decision's messages into clean, de-duplicated, name-limited candidate lines.
+  const prepare = (rawMessages) => {
+    let out = splitIntoMessages(rawMessages || []).map((m) => (m || '').trim()).filter(Boolean);
+    // Don't repeat the fan's name in back-to-back messages: if the last bot line already used
+    // it, strip it from new lines; never use it more than once within this batch either.
+    let nameUsed = Boolean(lastBot && lineHasName(lastBot));
+    out = out.map((m) => {
+      if (nameUsed) return stripName(m, name);
+      if (lineHasName(m)) nameUsed = true;
+      return m;
+    }).map((m) => m.trim()).filter(Boolean);
+    // Drop anything that repeats a recent line / motif / structure.
+    return out.filter((m) => !isTooSimilar(m, recentBot));
+  };
+
+  let msgs = prepare(decision.messages);
+  // If everything was a repeat, ask the model ONCE for a fresh, non-repetitive reply instead
+  // of going silent.
+  if (msgs.length === 0 && regenerate) {
+    try {
+      console.log(`[loop] reply for ${userUuid} was all repeats — regenerating`);
+      const d2 = await regenerate(recentBot);
+      msgs = prepare(d2.messages);
+    } catch (e) { console.warn(`[loop] regenerate failed for ${userUuid}: ${e.message}`); }
+  }
+  if (msgs.length === 0) { console.log(`[loop] still all repeats for ${userUuid} — skipping`); done(); return; }
+
+  // Emoji policy (exact pacing via per-fan counter) + multi-message toggle.
+  const pol = applyEmojiPolicyStateful(msgs, settings.emoji_frequency, fanRow?.msgs_since_emoji || 0);
+  msgs = pol.messages;
   await db.updateFan(userUuid, { msgs_since_emoji: pol.counter });
   if (!settings.multi_message_enabled && msgs.length > 1) msgs = [msgs.join(' ')];
   msgs = msgs.filter((m) => m && m.trim());
-
-  // HARD anti-repeat: drop any message too similar to what the bot recently said.
-  const recentBot = await db.recentBotMessages(userUuid, 8);
-  msgs = msgs.filter((m) => !isTooSimilar(m, recentBot));
-  if (msgs.length === 0) { console.log(`[loop] all replies were repeats for ${userUuid} — skipping`); done(); return; }
+  if (msgs.length === 0) { done(); return; }
 
   for (const text of msgs) {
     const typeSec = randInt(settings.reply_min_seconds, settings.reply_max_seconds);

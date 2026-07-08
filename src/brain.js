@@ -72,7 +72,7 @@ function buildSystem(ctx) {
     ? 'THINKING MODE is on: you decide if/when to start one of these based on rapport, engagement, and spending. Do not start one too early — build the relationship first unless they are asking for content.'
     : 'You only progress the fan through their currently-assigned progression; do not start a new one on your own.';
 
-  return fill(TEMPLATE, {
+  const base = fill(TEMPLATE, {
     bot_name: ctx.bot_name,
     persona: ctx.persona,
     style_guide: ctx.style_guide || '(use the persona voice)',
@@ -98,6 +98,14 @@ function buildSystem(ctx) {
     available_progressions: progList,
     thinking_mode_note: thinkingNote,
   });
+  // On a regenerate pass, hard-ban the lines that just got rejected as repeats.
+  if (ctx.avoid?.length) {
+    return base + '\n\n## ⛔⛔ HARD BAN (you just tried these and they were REJECTED as repetitive)\n' +
+      'Do NOT reuse ANY word, phrase, structure, theme, or image from these. No "' +
+      '?" copy of the same template, no repeating a metaphor. Write something COMPLETELY different, ' +
+      'shorter, fresh:\n' + ctx.avoid.map((l) => `- ${l}`).join('\n');
+  }
+  return base;
 }
 
 // ---------- provider: Anthropic (Claude) ----------

@@ -15,11 +15,30 @@ export function stripEmojis(text) {
 function normalizeForCompare(s) {
   return (s || '').toLowerCase().replace(EMOJI_RE, '').replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
 }
-// Is `candidate` basically the same as something the bot already said (`priors`)?
+// Common words that don't make a phrase distinctive (so we key on real content words).
+const STOP = new Set(('a an the you your ur youre youll youd u i im me my we so if it its is are was be been to of on in and or but for with that this these those what when where why how huh tho rly rlly really just like get got too even about yall lol lmao lmaoo haha hahaha omg omgg aww awww hey heyy yeah nah ok okay do does did will would can could not no yes at as up out here there then now gonna wanna bett bet think').split(' '));
+// Distinctive multi-word "motifs" (e.g. "cherry red", "pretty face") + notable long words.
+function motifs(s) {
+  const w = normalizeForCompare(s).split(' ').filter(Boolean);
+  const sig = w.filter((x) => x.length > 2 && !STOP.has(x));
+  const out = new Set();
+  for (let i = 0; i < sig.length - 1; i++) out.add(sig[i] + ' ' + sig[i + 1]); // content bigrams
+  for (const x of sig) if (x.length >= 6) out.add(x); // notable single words
+  return out;
+}
+// First "real" word + whether it ends in a question — catches structural crutches like
+// "lmaoo <X> chrisss?" repeated over and over.
+function shape(s) {
+  const w = normalizeForCompare(s).split(' ').filter(Boolean);
+  return { first: w[0] || '', endsQ: /\?\s*$/.test((s || '').trim()) };
+}
+// Is `candidate` the same as — or the same MOTIF/STRUCTURE as — something already said?
 export function isTooSimilar(candidate, priors) {
   const a = normalizeForCompare(candidate);
   if (a.length < 6) return false;
   const aw = new Set(a.split(' ').filter(Boolean));
+  const am = motifs(candidate);
+  const ash = shape(candidate);
   for (const p of priors || []) {
     const b = normalizeForCompare(p);
     if (!b) continue;
@@ -28,9 +47,27 @@ export function isTooSimilar(candidate, priors) {
     const bw = new Set(b.split(' ').filter(Boolean));
     const inter = [...aw].filter((w) => bw.has(w)).length;
     const uni = new Set([...aw, ...bw]).size;
-    if (uni > 0 && inter / uni > 0.55) return true; // >55% word overlap = a repeat
+    if (uni > 0 && inter / uni > 0.5) return true; // >50% word overlap = a repeat
+    // Shared distinctive motif ("cherry red", "pretty face", "burning up") = fixation repeat.
+    const bm = motifs(p);
+    for (const ph of am) if (bm.has(ph)) return true;
+    // Same crutch template: same opener word AND both end in a question ("lmaoo …?" x N).
+    const bsh = shape(p);
+    if (ash.endsQ && bsh.endsQ && ash.first && ash.first === bsh.first) return true;
   }
   return false;
+}
+
+// Remove the fan's name from a message (used when the PREVIOUS bot message already used it,
+// so the name never appears in back-to-back messages).
+export function stripName(text, name) {
+  if (!text || !name || name.toLowerCase() === 'unknown') return text;
+  const n = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return (text || '')
+    .replace(new RegExp(`[,\\s]*\\b${n}\\w*\\b[!?.]*`, 'gi'), '') // matches chris / chrisss + punctuation
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.!?])/g, '$1')
+    .trim();
 }
 
 // Split newline-separated lines into separate messages so each gets its own typing
