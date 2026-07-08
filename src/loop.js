@@ -282,18 +282,21 @@ export async function handleChat(chat, settings) {
   const cdDate = fan.ppv_cooldown_until ? new Date(fan.ppv_cooldown_until) : null;
   let coolNow = cdDate && cdDate > new Date();
   const cooledAlready = cdDate && cdDate <= new Date(); // a cooldown ran and has now expired
-  // Paid step sent + ignored a few messages, no cooldown yet -> start a rapport/shy break
-  // BEFORE we ever re-try the same step.
+  const isNewFan = fan.created_at ? (Date.now() - new Date(fan.created_at).getTime() < NEW_FAN_MS) : false;
+  // Paid step sent + ignored a few messages, no cooldown yet -> start a break before any retry.
+  // For a NEW fan (< 24h since sub) the break lasts until the 24h renewal mark.
   if (isResendStep && !coolNow && !cdDate && sinceStep >= 4) {
-    const until = new Date(Date.now() + (settings.ppv_cooldown_minutes || 60) * 60_000).toISOString();
+    const { until, newFan } = rejectionCooldown(fan, settings);
     await db.updateFan(userUuid, { ppv_cooldown_until: until });
     fan.ppv_cooldown_until = until;
     coolNow = true;
-    console.log(`[loop] ${userUuid} ignored paid PPV ${sinceStep} msgs — cooldown -> shy rapport`);
+    console.log(`[loop] ${userUuid} ignored paid PPV ${sinceStep} msgs — ${newFan ? 'NEW fan: hold selling until 24h renewal' : 'cooldown'}`);
   }
   // After the cooldown expires we may RE-SEND the same locked step they skipped.
   const resendAllowed = isResendStep && !coolNow && cooledAlready;
-  const ppv_availability = coolNow
+  const ppv_availability = (coolNow && isNewFan)
+    ? `Do NOT offer, mention, or hint at ANY paid content. This is a NEW fan who didn't buy — they'll auto-renew their sub soon regardless, so there's ZERO need to sell. Just chat like a normal, fun, easygoing girl and build a real connection. No selling, no pressure, no shy act — just be genuine and keep them enjoying the conversation.`
+    : coolNow
     ? `PPV is ON COOLDOWN (they declined or ignored a paid unlock). Do NOT offer, mention, or hint at paid content. Switch into a sweet, SHY, innocent-girl vibe — a little bashful, soft, with the occasional light playful tease, but mostly just rebuild rapport and connection. No selling at all right now.`
     : resendAllowed
       ? `They were sent this locked content before but never unlocked it. You may give them ANOTHER chance at the SAME content now if the moment feels right — flirt it up and re-offer it (set offer_next_ppv true). Don't be pushy; if they're not into it, just keep chatting.`
@@ -351,10 +354,13 @@ export async function handleChat(chat, settings) {
   // ---- DECLINE -> COOLDOWN ----
   // Only a PAID offer can be "declined". Ignore the flag unless there's an
   // outstanding paid step the fan actually pushed back on (prevents false cooldowns).
+  // NEW fans (< 24h since sub): hold all selling until the 24h renewal mark (they'll be charged
+  // ~$25 anyway). Established fans: normal cooldown, re-offer later when they warm up.
   if (decision.fan_declined_ppv && await hasOutstandingPaidStep(userUuid)) {
-    const until = new Date(Date.now() + (settings.ppv_cooldown_minutes || 60) * 60_000).toISOString();
+    const { until, newFan } = rejectionCooldown(fan, settings);
     await db.updateFan(userUuid, { ppv_cooldown_until: until });
-    console.log(`[loop] ${userUuid} declined PAID PPV — cooldown ${settings.ppv_cooldown_minutes || 60}m`);
+    fan.ppv_cooldown_until = until;
+    console.log(`[loop] ${userUuid} declined PAID PPV — ${newFan ? 'NEW fan: no selling until 24h renewal' : `cooldown ${settings.ppv_cooldown_minutes || 60}m`}`);
   }
 
   // ---- PERSIST MEMORY NOW ----
@@ -625,6 +631,19 @@ async function checkPurchases(fan, settings) {
       }
     }
   }
+}
+
+// New fans auto-renew (~$25) ~24h after subscribing, so if they reject/ignore a PPV in that
+// window there's no point pushing another sale — we hold ALL selling until the 24h mark and just
+// chat normally. Established fans (past 24h) get the normal short cooldown, then a re-offer when
+// they warm up. Returns the cooldown end + whether this is the new-fan (long) hold.
+const NEW_FAN_MS = 24 * 60 * 60 * 1000;
+function rejectionCooldown(fan, settings) {
+  const subAt = fan.created_at ? new Date(fan.created_at).getTime() : Date.now();
+  if (Date.now() - subAt < NEW_FAN_MS) {
+    return { until: new Date(subAt + NEW_FAN_MS).toISOString(), newFan: true };
+  }
+  return { until: new Date(Date.now() + (settings.ppv_cooldown_minutes || 60) * 60_000).toISOString(), newFan: false };
 }
 
 async function hasOutstandingPaidStep(fan_uuid) {
