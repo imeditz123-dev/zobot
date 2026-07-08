@@ -54,6 +54,7 @@ const DECISION_SCHEMA = {
   updated_summary: { type: 'string', description: 'Refreshed rolling memory: name, pet name, likes, how they like to be talked to.' },
   new_facts: { type: 'array', items: { type: 'string' },
     description: 'NEW durable facts to remember forever (pets, job, birthday, promises). Empty if none.' },
+  ignore_fan: { type: 'boolean', description: 'LAST RESORT. True ONLY when the fan is being genuinely annoying/disrespectful/weird and NOT listening after you have ALREADY told them the same thing multiple times (e.g. relentlessly demanding your socials, repeatedly calling you a bot, insulting you). Setting true means you say NOTHING and leave them on read to cool off. Do NOT use for normal pushiness, a first refusal, or anything you can still handle with a reply. When unsure, false.' },
 };
 
 function buildSystem(ctx) {

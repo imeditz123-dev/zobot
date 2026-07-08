@@ -334,6 +334,19 @@ export async function handleChat(chat, settings) {
     return;
   }
 
+  // ---- IGNORE / LEAVE ON READ ----
+  // Last resort: the fan is being annoying/disrespectful and won't listen after being told
+  // repeatedly. Say nothing (they've already been seen via polling = left on read), mark this
+  // message handled so we don't loop, and stop wasting message credits until they change tone.
+  if (decision.ignore_fan) {
+    await db.updateFan(userUuid, {
+      last_fan_message_uuid: msgUuid(newestFan),
+      last_seen_at: new Date().toISOString(),
+    });
+    console.log(`[loop] ${userUuid} left ON READ (ignore_fan) — annoying / not listening`);
+    return;
+  }
+
   // ---- THINKING MODE: begin a progression when the AI judges it's time ----
   let justAssigned = false;
   if (settings.thinking_mode && decision.start_progression_id) {
@@ -503,6 +516,9 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
     if (!fanAccusedBot) out = out.filter((m) => !mentionsBotTopic(m));
     // NEVER hand over socials / a number / move off Fanvue.
     out = out.filter((m) => !offersOffPlatform(m));
+    // Kill the "…huh?" echo crutch if it was used recently (so it can't become a pattern).
+    const endsHuh = (s) => /\bhuh\b[!?.\s]*$/i.test((s || '').trim());
+    if (recentBot.some(endsHuh)) out = out.filter((m) => !endsHuh(m));
     if (dropRepeats) out = out.filter((m) => !isTooSimilar(m, recentBot));
     return out;
   };
