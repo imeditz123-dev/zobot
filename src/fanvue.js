@@ -116,12 +116,18 @@ export async function listVaultMedia(folderName, page = 1, size = 50) {
   return request('GET', `/vault/folders/${encodeURIComponent(folderName)}/media`, { query: { page, size } });
 }
 
-// GET /media/{uuid} -> media item with fresh signed url variants
+// GET /media/{uuid} -> media item with fresh signed url variants (CREATOR's own media only)
 export async function getMedia(mediaUuid) {
   return request('GET', `/media/${mediaUuid}`);
 }
 
+// GET /chats/{userUuid}/media -> all media in a chat, INCLUDING fan-uploaded images, each with
+// signed variant URLs. This is the only way to access what a FAN sent (getMedia 404s on those).
+export async function listChatMedia(userUuid) {
+  return request('GET', `/chats/${userUuid}/media`);
+}
+
 export const fanvue = {
   listChats, getMessages, sendMessage, hasPurchasedMedia,
-  listVaultFolders, listVaultMedia, getMedia,
+  listVaultFolders, listVaultMedia, getMedia, listChatMedia,
 };

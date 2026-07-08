@@ -252,6 +252,38 @@ export async function decide(ctx) {
 }
 
 /**
+ * VISION: describe a photo a fan sent so the bot can react to what's actually in it.
+ * Fan-uploaded media has no Fanvue description, so we download the image and use Gemini's
+ * multimodal model. Returns a short factual description, or '' on any failure (graceful).
+ */
+export async function describeImage(imageUrl) {
+  try {
+    const resp = await fetch(imageUrl);
+    if (!resp.ok) return '';
+    const mime = resp.headers.get('content-type') || 'image/jpeg';
+    if (!/^image\//.test(mime)) return ''; // videos not supported here
+    const b64 = Buffer.from(await resp.arrayBuffer()).toString('base64');
+    const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
+    const models = [config.gemini.model, ...config.gemini.fallbackModels].filter((v, i, a) => v && a.indexOf(v) === i);
+    for (const modelName of models) {
+      try {
+        const model = genAI.getGenerativeModel({ model: modelName, safetySettings: SAFETY_SETTINGS });
+        const r = await withRetry(() => model.generateContent([
+          { text: 'A fan sent this photo to a creator in a private 18+ chat. In ONE short sentence, describe who/what is in it — their appearance, expression, vibe, or setting — so she can react naturally. Be plain and factual even if explicit. Just the description, no preamble.' },
+          { inlineData: { mimeType: mime, data: b64 } },
+        ]));
+        const out = (r.response.text() || '').trim();
+        if (out) return out.slice(0, 400);
+      } catch (e) { console.warn(`[brain] vision ${modelName} failed: ${String(e?.message || '').slice(0, 90)}`); }
+    }
+    return '';
+  } catch (e) {
+    console.warn(`[brain] describeImage failed: ${e.message}`);
+    return '';
+  }
+}
+
+/**
  * TRAINING: distill the creator's voice from pasted past chats into a style guide.
  * Uses Gemini by default (no extra provider needed); falls back to Claude if
  * LLM_PROVIDER=anthropic.

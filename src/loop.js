@@ -1,5 +1,5 @@
 import { fanvue } from './fanvue.js';
-import { decide } from './brain.js';
+import { decide, describeImage } from './brain.js';
 import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
@@ -208,20 +208,29 @@ export async function handleChat(chat, settings) {
   }
 
   // ---- "SEE" A PHOTO THE FAN SENT ----
-  // Fanvue's getMedia returns an auto-generated text description of the image, so we can react
-  // to what they actually sent instead of complimenting blindly.
+  // Fan-uploaded media isn't reachable via getMedia (404). Pull the chat's media list (which has
+  // signed URLs), download the image, and run it through Gemini vision so the bot can react to
+  // what they actually sent instead of complimenting blindly.
   let fanMediaNote = '';
   if (newMediaUuids.length) {
-    const descs = [];
-    for (const u of newMediaUuids.slice(0, 3)) {
-      try {
-        const md = await fanvue.getMedia(u);
-        if (md?.description) descs.push(md.description.trim());
-        else descs.push('(a photo/video — no description available)');
-      } catch (e) { console.warn(`[loop] getMedia failed (${u}): ${e.message}`); }
-    }
-    fanMediaNote = descs.join(' || ').slice(0, 700);
-    if (fanMediaNote) console.log(`[loop] ${userUuid} sent media — description fetched`);
+    try {
+      const mediaList = arr(await fanvue.listChatMedia(userUuid));
+      const byUuid = new Map(mediaList.map((it) => [it.uuid, it]));
+      const descs = [];
+      let sawImage = false;
+      for (const u of newMediaUuids.slice(0, 2)) {
+        const item = byUuid.get(u);
+        if (item?.mediaType && item.mediaType !== 'image') continue; // skip videos
+        sawImage = true;
+        const url = item?.variants?.find((v) => v.variantType === 'main')?.url || item?.variants?.[0]?.url;
+        if (!url) continue;
+        const d = await describeImage(url);
+        if (d) descs.push(d);
+      }
+      fanMediaNote = descs.join(' || ').slice(0, 700);
+      if (!fanMediaNote && sawImage) fanMediaNote = '(the fan sent a photo — could not analyze it, so acknowledge it warmly without inventing details)';
+    } catch (e) { console.warn(`[loop] fan media analyze failed (${userUuid}): ${e.message}`); }
+    if (fanMediaNote) console.log(`[loop] ${userUuid} sent media — vision note: ${fanMediaNote.slice(0, 60)}`);
   }
 
   const storyline = await db.getStoryline(fan.current_storyline_id);
