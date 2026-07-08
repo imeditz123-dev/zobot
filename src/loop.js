@@ -294,6 +294,9 @@ export async function handleChat(chat, settings) {
   }
   // After the cooldown expires we may RE-SEND the same locked step they skipped.
   const resendAllowed = isResendStep && !coolNow && cooledAlready;
+  const paidNext = Boolean(nextStep && (nextStep.price_cents || 0) > 0);
+  const warmEnough = (fan.interest_level || 0) >= (paidNext ? 6 : 3);
+  const nextPriceStr = nextStep ? (paidNext ? `$${(nextStep.price_cents / 100).toFixed(2)}` : 'FREE') : '';
   const ppv_availability = (coolNow && isNewFan)
     ? `Do NOT offer, mention, or hint at ANY paid content. This is a NEW fan who didn't buy — they'll auto-renew their sub soon regardless, so there's ZERO need to sell. Just chat like a normal, fun, easygoing girl and build a real connection. No selling, no pressure, no shy act — just be genuine and keep them enjoying the conversation.`
     : coolNow
@@ -306,7 +309,11 @@ export async function handleChat(chat, settings) {
           ? 'No further PPV steps are available for this fan right now.'
           : sinceStep < suggested
             ? `PPV is available, but suggested pacing is ~${suggested} fan messages since the last step and only ${sinceStep} have passed. Prefer to wait unless the fan is actively asking for content.`
-            : 'PPV offers are allowed if the moment is right.';
+            : !warmEnough
+              ? `The next step (${nextPriceStr} unlock) is available, but this fan isn't warm enough yet — build more attraction/flirtation first, don't offer cold.`
+              : sinceStep >= 12
+                ? `You've been chatting a LONG time (${sinceStep} msgs) without moving the storyline. The next step is a ${nextPriceStr} unlock: "${nextStep.teaser || ''}". OFFER IT NOW — set offer_next_ppv=true and work the teaser in naturally. Stop stalling (only hold off if they're upset/arguing this very moment).`
+                : `The fan is warm and it's a good moment — you SHOULD offer the next step (${nextPriceStr} unlock) soon. Set offer_next_ppv=true and slide it in naturally. Don't just chat forever without progressing.`;
 
   // ---- DECIDE ----
   const decideCtx = {
@@ -413,6 +420,15 @@ export async function handleChat(chat, settings) {
   // itself ("u think im a bot?") — that plants the idea and it kept doing it out of nowhere.
   const fanAccusedBot = sorted.filter((m) => msgIsFromFan(m, userUuid)).slice(-4)
     .some((m) => mentionsBotTopic(msgText(m)));
+
+  // ANTI-STALL: a warm, calm fan with a fresh step waiting should NOT go dozens of messages with
+  // no offer just because the model forgot to set offer_next_ppv (this stranded Sean for 73 msgs).
+  // If it's clearly time and the vibe is fine, offer it even if the model didn't flag it.
+  const calmVibe = !fanAccusedBot && !decision.fan_declined_ppv;
+  if (stepToOffer && warmEnough && calmVibe && (fan.messages_since_last_step || 0) >= 12 && !decision.offer_next_ppv) {
+    decision.offer_next_ppv = true;
+    console.log(`[loop] ${userUuid}: anti-stall — offering step after ${fan.messages_since_last_step} msgs with no offer`);
+  }
 
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
   // Pass the message we're replying to; if the fan sends another before we finish
@@ -563,8 +579,11 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
   // so we only ever send content this fan hasn't gotten — never a repeat.
   // Free steps go out readily once the AI wants to (a gift to build excitement);
   // paid steps still require a genuinely warm fan (interest >= 6).
+  // Use the higher of this turn's read and the stored interest, so a genuinely warm fan isn't
+  // blocked just because the model under-rated interest on one adversarial/quiet turn.
+  const interest = Math.max(decision.interest_level || 0, fanRow?.interest_level || 0);
   const ppvOk = decision.offer_next_ppv && nextStep &&
-    (nextStep.price_cents === 0 ? decision.interest_level >= 3 : decision.interest_level >= 6);
+    (nextStep.price_cents === 0 ? interest >= 3 : interest >= 6);
   if (ppvOk) {
     if (await shouldAbort()) { done(); return; }
     const ppvSec = randInt(settings.reply_min_seconds, settings.reply_max_seconds);
