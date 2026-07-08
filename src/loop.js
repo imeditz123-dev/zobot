@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -453,6 +453,8 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
       if (lineHasName(m)) nameUsed = true;
       return m;
     }).map((m) => m.trim()).filter(Boolean);
+    // If we already know their name, NEVER send a message asking for it again.
+    if (hasName) out = out.filter((m) => !asksForName(m));
     // Drop anything that repeats a recent line / motif / structure.
     return out.filter((m) => !isTooSimilar(m, recentBot));
   };

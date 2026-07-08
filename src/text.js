@@ -58,6 +58,18 @@ export function isTooSimilar(candidate, priors) {
   return false;
 }
 
+// Does this message ask the fan for their name? Used to BLOCK the bot from re-asking a name
+// it already knows (a classic "you're a bot" giveaway).
+export function asksForName(text) {
+  const t = (text || '').toLowerCase();
+  return /\b(what'?s|whats|wats|wut'?s)\s+(ur|your|yo|u)\s+name\b/.test(t)
+    || /\bwhat.?s? ?(ur|your) name\b/.test(t)
+    || /\b(can|could) i (get|kno|know|have) (ur|your) name\b/.test(t)
+    || /\b(tell|lemme kno|whats) ?(me )?(ur|your) name\b/.test(t)
+    || /\byour name\s*\??\s*$/.test(t.trim())
+    || /\bwhat (do|should) i call (u|you)\b/.test(t);
+}
+
 // Remove the fan's name from a message (used when the PREVIOUS bot message already used it,
 // so the name never appears in back-to-back messages).
 export function stripName(text, name) {
