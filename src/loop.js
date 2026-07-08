@@ -207,19 +207,25 @@ export async function handleChat(chat, settings) {
     }
   }
 
+  // Pull the chat's media list ONCE — the ground truth of everything actually sent/received in
+  // this chat (incl. content sent MANUALLY, which our DB never recorded). Used both to "see" fan
+  // photos and to know which PPV steps were already delivered so we resume at the right stage.
+  let chatMediaList = [];
+  try { chatMediaList = arr(await fanvue.listChatMedia(userUuid)); }
+  catch (e) { console.warn(`[loop] listChatMedia failed (${userUuid}): ${e.message}`); }
+  const chatMediaByUuid = new Map(chatMediaList.map((it) => [it.uuid, it]));
+  const chatMediaUuids = new Set(chatMediaList.map((it) => it.uuid));
+
   // ---- "SEE" A PHOTO THE FAN SENT ----
-  // Fan-uploaded media isn't reachable via getMedia (404). Pull the chat's media list (which has
-  // signed URLs), download the image, and run it through Gemini vision so the bot can react to
-  // what they actually sent instead of complimenting blindly.
+  // Fan-uploaded media isn't reachable via getMedia (404), but the chat media list has signed
+  // URLs — download the image/video and run it through Gemini vision so the bot reacts to it.
   let fanMediaNote = '';
   if (newMediaUuids.length) {
     try {
-      const mediaList = arr(await fanvue.listChatMedia(userUuid));
-      const byUuid = new Map(mediaList.map((it) => [it.uuid, it]));
       const descs = [];
       let mediaKind = '';
       for (const u of newMediaUuids.slice(0, 2)) {
-        const item = byUuid.get(u);
+        const item = chatMediaByUuid.get(u);
         mediaKind = item?.mediaType === 'video' ? 'video' : 'photo';
         const url = item?.variants?.find((v) => v.variantType === 'main')?.url || item?.variants?.[0]?.url;
         if (!url) continue;
@@ -232,56 +238,55 @@ export async function handleChat(chat, settings) {
     if (fanMediaNote) console.log(`[loop] ${userUuid} sent media — vision note: ${fanMediaNote.slice(0, 60)}`);
   }
 
-  let storyline = await db.getStoryline(fan.current_storyline_id);
-  let steps = storyline ? await db.getSteps(storyline.id) : [];
-  // SELF-HEAL: if the fan has no valid progression (missing/placeholder storyline, or one with no
-  // steps), assign the starting one — otherwise there's nothing to ever offer them (this is why
-  // Bryson went 178 msgs with no PPV: his storyline id pointed at nothing).
-  if (!storyline || steps.length === 0) {
-    let start = await db.startingStoryline();
-    if (!start) {
-      const all = await db.listStorylinesWithSteps();
-      start = (all || []).find((s) => s.active !== false && (s.steps?.length || 0) > 0) || null;
-    }
-    if (start && start.id !== fan.current_storyline_id) {
-      await db.updateFan(userUuid, { current_storyline_id: start.id, current_step: 0 });
-      fan.current_storyline_id = start.id;
-      storyline = await db.getStoryline(start.id);
-      steps = await db.getSteps(start.id);
-      console.log(`[loop] ${userUuid} had no valid progression — assigned "${storyline?.name}"`);
-    }
-  }
-  const history = await db.recentMessages(userUuid, 35);
-
-  // Progressions the AI can choose from (thinking mode).
-  const withSteps = await db.listStorylinesWithSteps();
+  // ---- WHAT'S ALREADY BEEN DELIVERED (so we resume at the right stage, never re-send) ----
+  const withSteps = await db.listStorylinesWithSteps(); // ordered by order_index
   const progressRows = await db.progressFor(userUuid);
   const purchasedIds = new Set(progressRows.filter((p) => p.status === 'purchased').map((p) => p.step_id));
   const sentIds = new Set(progressRows.filter((p) => p.status === 'sent').map((p) => p.step_id));
-  // Media this fan has ALREADY received — including content you sent them MANUALLY before the
-  // bot was enabled — so we never re-send a progression an old fan already got.
   const { received: receivedMedia } = await db.fanMediaHistory(userUuid);
-  // A step is DONE (never send again) if: they bought it, it's a FREE gift already sent, or
-  // its media was delivered to them outside the bot (manual progression on an old fan).
+  // Ground truth of delivered media = everything in the CHAT (incl. manual sends the DB never
+  // recorded) plus anything our DB logged. This is how we know Bryson already got the intro.
+  const deliveredMedia = new Set([...chatMediaUuids, ...receivedMedia]);
+  // A step is DONE (never send again) if: they bought it, it's a FREE gift already sent (bot), or
+  // ALL its media was already delivered in this chat and there's no pending bot send for it.
   const stepDone = (s) => {
     if (purchasedIds.has(s.id)) return true;
     if ((s.price_cents || 0) === 0 && sentIds.has(s.id)) return true;
     if (!sentIds.has(s.id) && !purchasedIds.has(s.id)
-        && s.media_uuids?.length && s.media_uuids.every((u) => receivedMedia.has(u))) return true;
+        && s.media_uuids?.length && s.media_uuids.every((u) => deliveredMedia.has(u))) return true;
     return false;
   };
+
+  // Resolve the fan's storyline. SELF-HEAL: if it's missing/empty (placeholder id, etc.), resume
+  // on the first active storyline that still has an UNDELIVERED step — so we never restart an arch
+  // they already finished, and we pick up right where they left off.
+  let storyline = await db.getStoryline(fan.current_storyline_id);
+  let steps = storyline ? await db.getSteps(storyline.id) : [];
+  if (!storyline || steps.length === 0) {
+    const ordered = (withSteps || []).filter((s) => s.active !== false && (s.steps?.length || 0) > 0);
+    const target = ordered.find((s) => s.steps.some((st) => !stepDone(st))) || ordered[0] || null;
+    if (target && target.id !== fan.current_storyline_id) {
+      await db.updateFan(userUuid, { current_storyline_id: target.id, current_step: 0 });
+      fan.current_storyline_id = target.id;
+      storyline = await db.getStoryline(target.id);
+      steps = await db.getSteps(target.id);
+      console.log(`[loop] ${userUuid} had no valid progression — resumed on "${storyline?.name}"`);
+    }
+  }
+  const history = await db.recentMessages(userUuid, 35);
+
   const deliveredStepIds = new Set(steps.filter(stepDone).map((s) => s.id));
-  // nextStep = first step they haven't completed. A PAID step we sent but they DIDN'T buy is
-  // NOT "done", so nextStep stays on it — we retry the SAME step later, we don't skip ahead.
+  // nextStep = first step they haven't completed. A PAID step WE sent but they DIDN'T buy is NOT
+  // "done" (it has a 'sent' progress row), so nextStep stays on it — we retry the SAME step later.
   const nextStep = steps.find((s) => !deliveredStepIds.has(s.id)) || null;
   const isResendStep = Boolean(nextStep && sentIds.has(nextStep.id)); // sent before, still not unlocked
   const availableProgressions = withSteps
     .filter((s) => s.active !== false)
     .map((s) => ({
       id: s.id, name: s.name, tier: s.tier,
-      // completed = every step DONE. A sent-but-unbought paid step keeps the progression
-      // "not completed" so a NEW one won't start until they finish (buy) this one.
-      completed: s.steps.length > 0 && s.steps.every((st) => deliveredStepIds.has(st.id)),
+      // completed = every step already delivered (bought or sent in-chat). Uses the global
+      // delivered check so thinking-mode knows which arches are truly finished.
+      completed: s.steps.length > 0 && s.steps.every((st) => stepDone(st)),
     }));
 
   // If they've finished the current progression (all steps delivered), start the
