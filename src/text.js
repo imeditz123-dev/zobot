@@ -2,10 +2,16 @@
 // so the toggle is reliable regardless of what the model does.
 
 const EMOJI_RE = /(\p{Extended_Pictographic}|‍|️|[\u{1F1E6}-\u{1F1FF}])/gu;
+// Text emoticons the model loves to spam on EVERY line — ;) :) :( :D :P <3 etc. These are NOT
+// unicode emoji, so the emoji limiter used to ignore them entirely (why ";)" was everywhere).
+const EMOTICON_RE = /[:;=]-?[)(dpDP]+|<3+/g;
+// A "decoration" = an emoji OR an emoticon. The pacing policy limits both together.
+const DECOR_RE = /(\p{Extended_Pictographic}|‍|️|[\u{1F1E6}-\u{1F1FF}])|[:;=]-?[)(dpDP]+|<3+/gu;
 
 export function stripEmojis(text) {
   return (text || '')
     .replace(EMOJI_RE, '')
+    .replace(EMOTICON_RE, '')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s+([,.!?])/g, '$1')
     .trim();
@@ -95,12 +101,13 @@ export function splitIntoMessages(messages, max = 3) {
   return out.slice(0, max);
 }
 
-// Keep only the FIRST emoji in the text, strip the rest.
+// Keep only the FIRST decoration (emoji OR emoticon) in the text, strip the rest.
 export function keepOneEmoji(text) {
   let kept = false;
   return (text || '')
-    .replace(EMOJI_RE, (m) => { if (!kept) { kept = true; return m; } return ''; })
+    .replace(DECOR_RE, (m) => { if (!kept) { kept = true; return m; } return ''; })
     .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([,.!?])/g, '$1')
     .trim();
 }
 
@@ -124,8 +131,8 @@ export function applyEmojiPolicyStateful(messages, frequency = 10, counter = 0) 
   let c = Number(counter) || 0;
   const out = messages.map((m) => {
     c += 1;
-    const hasEmoji = EMOJI_RE.test(m); EMOJI_RE.lastIndex = 0;
-    if (hasEmoji && c >= freq) { c = 0; return keepOneEmoji(m); }
+    const hasDecor = DECOR_RE.test(m); DECOR_RE.lastIndex = 0;
+    if (hasDecor && c >= freq) { c = 0; return keepOneEmoji(m); }
     return stripEmojis(m);
   });
   return { messages: out, counter: c };
