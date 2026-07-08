@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide, describeMedia } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -501,6 +501,8 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
     if (hasName) out = out.filter((m) => !asksForName(m));
     // Don't randomly bring up being a bot/AI unless the fan JUST accused you.
     if (!fanAccusedBot) out = out.filter((m) => !mentionsBotTopic(m));
+    // NEVER hand over socials / a number / move off Fanvue.
+    out = out.filter((m) => !offersOffPlatform(m));
     if (dropRepeats) out = out.filter((m) => !isTooSimilar(m, recentBot));
     return out;
   };

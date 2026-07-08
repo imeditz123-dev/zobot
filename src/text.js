@@ -76,6 +76,18 @@ export function tameElongation(text) {
     .trim();
 }
 
+// Does this message try to hand over off-platform contact (socials / number)? Hard-blocked so
+// the bot can never move a fan off Fanvue (they do this to dodge the subscription renewal).
+export function offersOffPlatform(text) {
+  const t = (text || '').toLowerCase();
+  const platform = 'insta|ig|snap|snapchat|instagram|kik|telegram|whatsapp|discord|onlyfans';
+  return new RegExp(`\\b(add me on|follow me on|dm me on|hit me up on|find me on|message me on|my (${platform}|number|socials|other page)|heres my|here is my|text me at|my \\w+ is @)\\b`).test(t)
+    || new RegExp(`\\b(talk|chat|move|switch|go|come|meet|hmu|dm|message)\\s+(to |on |over on |over to |me on )?(${platform})\\b`).test(t)
+    || /@[a-z0-9._]{3,}/.test(t)
+    || /\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b/.test(t)
+    || /\b(yeah|ok|sure|fine),? (add|follow|dm|hmu|message) me\b/.test(t);
+}
+
 // Is this message ABOUT being a bot / AI / real person? Used both to detect a fan accusation
 // and to stop the bot from randomly bringing up "you think im a bot" when nobody asked.
 export function mentionsBotTopic(text) {
