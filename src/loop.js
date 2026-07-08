@@ -473,8 +473,10 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
   const hasName = name.length > 1 && name.toLowerCase() !== 'unknown';
   const lineHasName = (s) => hasName && s.toLowerCase().includes(name.toLowerCase());
 
-  // Turn a decision's messages into clean, de-duplicated, name-limited candidate lines.
-  const prepare = (rawMessages) => {
+  // Turn a decision's messages into clean, name-limited candidate lines. `dropRepeats` also
+  // filters lines that duplicate recent ones; the lenient pass (false) keeps them as a last
+  // resort so the fan is never left in silence.
+  const prepare = (rawMessages, dropRepeats = true) => {
     let out = splitIntoMessages(rawMessages || []).map((m) => tameElongation((m || '').trim())).filter(Boolean);
     // Don't repeat the fan's name in back-to-back messages: if the last bot line already used
     // it, strip it from new lines; never use it more than once within this batch either.
@@ -486,21 +488,27 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
     }).map((m) => m.trim()).filter(Boolean);
     // If we already know their name, NEVER send a message asking for it again.
     if (hasName) out = out.filter((m) => !asksForName(m));
-    // Drop anything that repeats a recent line / motif / structure.
-    return out.filter((m) => !isTooSimilar(m, recentBot));
+    if (dropRepeats) out = out.filter((m) => !isTooSimilar(m, recentBot));
+    return out;
   };
 
   let msgs = prepare(decision.messages);
-  // If everything was a repeat, ask the model ONCE for a fresh, non-repetitive reply instead
-  // of going silent.
-  if (msgs.length === 0 && regenerate) {
+  // If everything was a repeat, ask the model AGAIN for a fresh reply that actually answers the
+  // fan — up to 2 tries. We never send a repeat; instead we insist on a genuinely new answer.
+  for (let attempt = 0; attempt < 2 && msgs.length === 0 && regenerate; attempt++) {
     try {
-      console.log(`[loop] reply for ${userUuid} was all repeats — regenerating`);
+      console.log(`[loop] reply for ${userUuid} was all repeats — regenerating (try ${attempt + 1})`);
       const d2 = await regenerate(recentBot);
-      msgs = prepare(d2.messages);
+      if (d2?.messages?.length) msgs = prepare(d2.messages);
     } catch (e) { console.warn(`[loop] regenerate failed for ${userUuid}: ${e.message}`); }
   }
-  if (msgs.length === 0) { console.log(`[loop] still all repeats for ${userUuid} — skipping`); done(); return; }
+  if (msgs.length === 0) {
+    // Still nothing NON-repetitive after retries. Do NOT send a repeat; revert the handled flag
+    // so the fan isn't left on seen and the next cycle tries fresh again.
+    console.log(`[loop] no fresh reply for ${userUuid} — reverting handled flag to retry`);
+    if (replyToUuid) await db.updateFan(userUuid, { last_fan_message_uuid: null }).catch(() => {});
+    done(); return;
+  }
 
   // Emoji policy (exact pacing via per-fan counter) + multi-message toggle.
   const pol = applyEmojiPolicyStateful(msgs, settings.emoji_frequency, fanRow?.msgs_since_emoji || 0);

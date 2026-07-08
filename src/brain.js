@@ -111,9 +111,13 @@ function buildSystem(ctx) {
   // On a regenerate pass, hard-ban the lines that just got rejected as repeats.
   if (ctx.avoid?.length) {
     sys += '\n\n## ⛔⛔ HARD BAN (you just tried these and they were REJECTED as repetitive)\n' +
-      'Do NOT reuse ANY word, phrase, structure, theme, or image from these. No "' +
-      '?" copy of the same template, no repeating a metaphor. Write something COMPLETELY different, ' +
-      'shorter, fresh:\n' + ctx.avoid.map((l) => `- ${l}`).join('\n');
+      'Do NOT reuse ANY word, phrase, structure, theme, or image from these:\n' +
+      ctx.avoid.map((l) => `- ${l}`).join('\n') +
+      '\n\nNow ACTUALLY ANSWER what the fan just asked, with fresh SPECIFIC content. If they asked ' +
+      'an open question (e.g. "what\'s the freakiest thing you\'ve done", "tell me about yourself"), ' +
+      'MAKE UP a concrete, believable answer in character and TELL them — do not deflect with a ' +
+      'vague flirty one-liner, do not dodge, do not just tease. Give them a real reply to their ' +
+      'actual question. Completely different words and structure from the banned lines above.';
   }
   return sys;
 }
