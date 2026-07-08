@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -467,7 +467,7 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
 
   // Turn a decision's messages into clean, de-duplicated, name-limited candidate lines.
   const prepare = (rawMessages) => {
-    let out = splitIntoMessages(rawMessages || []).map((m) => (m || '').trim()).filter(Boolean);
+    let out = splitIntoMessages(rawMessages || []).map((m) => tameElongation((m || '').trim())).filter(Boolean);
     // Don't repeat the fan's name in back-to-back messages: if the last bot line already used
     // it, strip it from new lines; never use it more than once within this batch either.
     let nameUsed = Boolean(lastBot && lineHasName(lastBot));

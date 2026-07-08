@@ -64,6 +64,18 @@ export function isTooSimilar(candidate, priors) {
   return false;
 }
 
+// Tone down over-dramatic texting: collapse extreme letter-stretching ("ageeee" -> "agee",
+// "reallyyy" -> "really"... 3+ identical letters become 2) and multiple !!! / ??? to one. Keeps a
+// casual "heyy"/"soo" feel while killing the theatrical drama.
+export function tameElongation(text) {
+  return (text || '')
+    .replace(/([a-zA-Z])\1{2,}/g, '$1$1')
+    .replace(/!{2,}/g, '!')
+    .replace(/\?{2,}/g, '?')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 // Does this message ask the fan for their name? Used to BLOCK the bot from re-asking a name
 // it already knows (a classic "you're a bot" giveaway).
 export function asksForName(text) {
