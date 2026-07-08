@@ -76,6 +76,25 @@ export function tameElongation(text) {
     .trim();
 }
 
+// Roleplay emotes the bot must never text ("smirk", "*bites lip*", "giggles"). Real people
+// don't narrate their actions in a text.
+const ACTION_RE = /\b(smirks?|smirking|giggles?|giggling|winks?|winking|blushes?|blushing|bites?\s+(?:my|her)?\s*lips?|licks?\s+(?:my|her)?\s*lips?|moans?|moaning|purrs?|grins?|smiles?|smiling|shrugs?|laughs?|leans?\s+in|whispers?|pouts?|twirls?)\b/gi;
+// Remove *asterisk actions* from a message.
+export function stripRoleplay(text) {
+  return (text || '').replace(/\*[^*]*\*/g, ' ').replace(/\s{2,}/g, ' ').replace(/\s+([,.!?])/g, '$1').trim();
+}
+// Is the WHOLE message just a bare roleplay emote (e.g. "smirk", "bites lip", "giggles")?
+export function isBareAction(text) {
+  const t = (text || '').toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (!t) return false;
+  if (t.split(' ').length > 3) return false; // long messages are real replies, leave them
+  ACTION_RE.lastIndex = 0;
+  if (!ACTION_RE.test(t)) return false; // no emote at all
+  ACTION_RE.lastIndex = 0;
+  const remainder = t.replace(ACTION_RE, '').replace(/\b(and|then|she|he|i|a|the|softly|slowly)\b/g, '').trim();
+  return remainder.length <= 3; // basically nothing but the emote(s) left
+}
+
 // Does this message try to hand over off-platform contact (socials / number)? Hard-blocked so
 // the bot can never move a fan off Fanvue (they do this to dodge the subscription renewal).
 export function offersOffPlatform(text) {

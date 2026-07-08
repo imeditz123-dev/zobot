@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide, describeMedia } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform, stripRoleplay, isBareAction } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -232,8 +232,25 @@ export async function handleChat(chat, settings) {
     if (fanMediaNote) console.log(`[loop] ${userUuid} sent media — vision note: ${fanMediaNote.slice(0, 60)}`);
   }
 
-  const storyline = await db.getStoryline(fan.current_storyline_id);
-  const steps = storyline ? await db.getSteps(storyline.id) : [];
+  let storyline = await db.getStoryline(fan.current_storyline_id);
+  let steps = storyline ? await db.getSteps(storyline.id) : [];
+  // SELF-HEAL: if the fan has no valid progression (missing/placeholder storyline, or one with no
+  // steps), assign the starting one — otherwise there's nothing to ever offer them (this is why
+  // Bryson went 178 msgs with no PPV: his storyline id pointed at nothing).
+  if (!storyline || steps.length === 0) {
+    let start = await db.startingStoryline();
+    if (!start) {
+      const all = await db.listStorylinesWithSteps();
+      start = (all || []).find((s) => s.active !== false && (s.steps?.length || 0) > 0) || null;
+    }
+    if (start && start.id !== fan.current_storyline_id) {
+      await db.updateFan(userUuid, { current_storyline_id: start.id, current_step: 0 });
+      fan.current_storyline_id = start.id;
+      storyline = await db.getStoryline(start.id);
+      steps = await db.getSteps(start.id);
+      console.log(`[loop] ${userUuid} had no valid progression — assigned "${storyline?.name}"`);
+    }
+  }
   const history = await db.recentMessages(userUuid, 35);
 
   // Progressions the AI can choose from (thinking mode).
@@ -517,7 +534,9 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
   // filters lines that duplicate recent ones; the lenient pass (false) keeps them as a last
   // resort so the fan is never left in silence.
   const prepare = (rawMessages, dropRepeats = true) => {
-    let out = splitIntoMessages(rawMessages || []).map((m) => tameElongation((m || '').trim())).filter(Boolean);
+    let out = splitIntoMessages(rawMessages || []).map((m) => tameElongation(stripRoleplay((m || '').trim()))).filter(Boolean);
+    // Drop bare roleplay emotes the bot should never text ("smirk", "*bites lip*", "giggles").
+    out = out.filter((m) => !isBareAction(m));
     // Don't repeat the fan's name in back-to-back messages: if the last bot line already used
     // it, strip it from new lines; never use it more than once within this batch either.
     let nameUsed = Boolean(lastBot && lineHasName(lastBot));
