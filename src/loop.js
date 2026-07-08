@@ -1,5 +1,5 @@
 import { fanvue } from './fanvue.js';
-import { decide, describeImage } from './brain.js';
+import { decide, describeMedia } from './brain.js';
 import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
@@ -217,18 +217,17 @@ export async function handleChat(chat, settings) {
       const mediaList = arr(await fanvue.listChatMedia(userUuid));
       const byUuid = new Map(mediaList.map((it) => [it.uuid, it]));
       const descs = [];
-      let sawImage = false;
+      let mediaKind = '';
       for (const u of newMediaUuids.slice(0, 2)) {
         const item = byUuid.get(u);
-        if (item?.mediaType && item.mediaType !== 'image') continue; // skip videos
-        sawImage = true;
+        mediaKind = item?.mediaType === 'video' ? 'video' : 'photo';
         const url = item?.variants?.find((v) => v.variantType === 'main')?.url || item?.variants?.[0]?.url;
         if (!url) continue;
-        const d = await describeImage(url);
+        const d = await describeMedia(url, item?.mediaType);
         if (d) descs.push(d);
       }
       fanMediaNote = descs.join(' || ').slice(0, 700);
-      if (!fanMediaNote && sawImage) fanMediaNote = '(the fan sent a photo — could not analyze it, so acknowledge it warmly without inventing details)';
+      if (!fanMediaNote && mediaKind) fanMediaNote = `(the fan sent a ${mediaKind} — couldn't analyze it, so acknowledge it warmly and playfully without inventing specific details)`;
     } catch (e) { console.warn(`[loop] fan media analyze failed (${userUuid}): ${e.message}`); }
     if (fanMediaNote) console.log(`[loop] ${userUuid} sent media — vision note: ${fanMediaNote.slice(0, 60)}`);
   }

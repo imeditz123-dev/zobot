@@ -103,9 +103,10 @@ function buildSystem(ctx) {
   let sys = base;
   if (ctx.fan_media_note) {
     sys += `\n\n## 📸 THE FAN JUST SENT YOU A PHOTO/VIDEO — react to it!\nWhat's actually in it: "${ctx.fan_media_note}"\n` +
-      `Acknowledge the photo naturally and specifically based on what you can see (their face, ` +
-      `setting, vibe). This is the ONE time physical compliments are earned — but keep it real, not ` +
-      `over the top. Do NOT ignore that they sent it and just carry on with your own agenda.`;
+      `Acknowledge what they sent naturally and specifically based on what's actually in it (their ` +
+      `face, body, what they're doing, the vibe). This is the ONE time physical compliments are ` +
+      `earned — but keep it real, not over the top. If it's them being sexual/explicit, match that ` +
+      `energy. Do NOT ignore that they sent it and carry on with your own agenda.`;
   }
   // On a regenerate pass, hard-ban the lines that just got rejected as repeats.
   if (ctx.avoid?.length) {
@@ -252,24 +253,33 @@ export async function decide(ctx) {
 }
 
 /**
- * VISION: describe a photo a fan sent so the bot can react to what's actually in it.
- * Fan-uploaded media has no Fanvue description, so we download the image and use Gemini's
- * multimodal model. Returns a short factual description, or '' on any failure (graceful).
+ * VISION: describe a PHOTO or VIDEO a fan sent so the bot can react to what's actually in it.
+ * Fan media has no Fanvue description, so we download it and use Gemini's multimodal model
+ * (it understands both images and video). Returns a short factual description, or '' on failure.
+ * Large videos (can't be inlined) return '' so the caller falls back to a generic acknowledgment.
  */
-export async function describeImage(imageUrl) {
+export async function describeMedia(url, mediaType) {
   try {
-    const resp = await fetch(imageUrl);
+    const resp = await fetch(url);
     if (!resp.ok) return '';
-    const mime = resp.headers.get('content-type') || 'image/jpeg';
-    if (!/^image\//.test(mime)) return ''; // videos not supported here
-    const b64 = Buffer.from(await resp.arrayBuffer()).toString('base64');
+    const mime = resp.headers.get('content-type') || (mediaType === 'video' ? 'video/mp4' : 'image/jpeg');
+    const isVideo = /^video\//.test(mime) || mediaType === 'video';
+    const len = Number(resp.headers.get('content-length') || 0);
+    // Gemini inline request cap is ~20MB (base64 inflates ~1.33x) — skip videos too big to inline.
+    if (len && len > 14 * 1024 * 1024) return '';
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > 14 * 1024 * 1024) return '';
+    const b64 = buf.toString('base64');
+    const prompt = isVideo
+      ? 'A fan sent this VIDEO to a creator in a private 18+ chat. In ONE short sentence, describe what is happening / what the person is doing in it (be plain and factual even if sexual/explicit) so she can react naturally. Just the description, no preamble.'
+      : 'A fan sent this PHOTO to a creator in a private 18+ chat. In ONE short sentence, describe who/what is in it — appearance, expression, vibe, setting (plain and factual even if explicit) so she can react naturally. Just the description, no preamble.';
     const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
     const models = [config.gemini.model, ...config.gemini.fallbackModels].filter((v, i, a) => v && a.indexOf(v) === i);
     for (const modelName of models) {
       try {
         const model = genAI.getGenerativeModel({ model: modelName, safetySettings: SAFETY_SETTINGS });
         const r = await withRetry(() => model.generateContent([
-          { text: 'A fan sent this photo to a creator in a private 18+ chat. In ONE short sentence, describe who/what is in it — their appearance, expression, vibe, or setting — so she can react naturally. Be plain and factual even if explicit. Just the description, no preamble.' },
+          { text: prompt },
           { inlineData: { mimeType: mime, data: b64 } },
         ]));
         const out = (r.response.text() || '').trim();
@@ -278,7 +288,7 @@ export async function describeImage(imageUrl) {
     }
     return '';
   } catch (e) {
-    console.warn(`[brain] describeImage failed: ${e.message}`);
+    console.warn(`[brain] describeMedia failed: ${e.message}`);
     return '';
   }
 }
