@@ -371,7 +371,7 @@ export async function handleChat(chat, settings) {
     : resendAllowed
       ? `They were sent this locked content before but never unlocked it. You may give them ANOTHER chance at the SAME content now if the moment feels right — flirt it up and re-offer it (set offer_next_ppv true). Don't be pushy; if they're not into it, just keep chatting.`
       : isResendStep
-        ? `You sent a PAID PPV that isn't unlocked yet. Do NOT resend or offer NEW content. If they IGNORE it or ask what it was / what's inside, tell them DIRECTLY and playfully to open/unlock it — "open it n see 😏", "unlock it babe, i think u'll like what u see", "u gotta open the one i sent to find out". Be clear it's the locked message they need to open, don't be vague. Just don't nag repeatedly or guilt-trip — say it, then keep chatting.`
+        ? `You sent a PAID PPV they have NOT unlocked yet (confirmed — they really didn't open it). Do NOT resend or offer NEW content. Give a DIRECT call-to-action to open it: if they're ignoring it or asking what's inside — "open it n see 😏", "unlock it babe i think u'll like what u see". After a couple messages with it still not opened, you may hit them with a soft guilt CTA ONCE: "u didn't even open what i sent :(", "kinda hurts u haven't opened it yet 🥺". Be clear it's the locked message. Say it once — don't nag on repeat.`
         : !nextStep
           ? 'No further PPV steps are available for this fan right now.'
           : sinceStep < suggested
@@ -492,9 +492,12 @@ export async function handleChat(chat, settings) {
   // no offer just because the model forgot to set offer_next_ppv (this stranded Sean for 73 msgs).
   // If it's clearly time and the vibe is fine, offer it even if the model didn't flag it.
   const calmVibe = !fanAccusedBot && !decision.fan_declined_ppv;
-  if (stepToOffer && warmEnough && calmVibe && (fan.messages_since_last_step || 0) >= 12 && !decision.offer_next_ppv) {
+  // Offer the step when the model forgot to: either the fan is BEGGING for content (offer now — no
+  // reason to make an eager fan wait), or a warm fan has gone many messages with no offer (anti-stall).
+  if (stepToOffer && calmVibe && !decision.offer_next_ppv
+      && (decision.fan_requesting_content || (warmEnough && (fan.messages_since_last_step || 0) >= 12))) {
     decision.offer_next_ppv = true;
-    console.log(`[loop] ${userUuid}: anti-stall — offering step after ${fan.messages_since_last_step} msgs with no offer`);
+    console.log(`[loop] ${userUuid}: forcing offer — ${decision.fan_requesting_content ? 'fan begging for content' : 'anti-stall after ' + (fan.messages_since_last_step || 0) + ' msgs'}`);
   }
 
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
@@ -657,7 +660,7 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
   // blocked just because the model under-rated interest on one adversarial/quiet turn.
   const interest = Math.max(decision.interest_level || 0, fanRow?.interest_level || 0);
   const ppvOk = decision.offer_next_ppv && nextStep &&
-    (nextStep.price_cents === 0 ? interest >= 3 : interest >= 6);
+    (nextStep.price_cents === 0 ? interest >= 3 : (interest >= 6 || decision.fan_requesting_content));
   if (ppvOk) {
     if (await shouldAbort()) { done(); return; }
     const ppvSec = randInt(settings.reply_min_seconds, settings.reply_max_seconds);
