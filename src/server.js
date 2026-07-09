@@ -11,6 +11,7 @@ import { decide } from './brain.js';
 import { applyEmojiPolicyStateful, splitIntoMessages } from './text.js';
 import { dynamicPrice } from './loop.js';
 import { bus } from './bus.js';
+import { mountReels } from './reels.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -26,6 +27,9 @@ app.use('/api', (req, res, next) => {
   if (provided === config.dashboard.password) return next();
   res.status(401).json({ error: 'unauthorized' });
 });
+
+// --- Reels tool (isolated add-on): /api/reels/* + public /r/:token file serving ---
+mountReels(app);
 
 // --- Fanvue OAuth: connect button -> Fanvue -> callback ---
 app.get('/api/oauth/login', (req, res) => {

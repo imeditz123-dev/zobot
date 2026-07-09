@@ -76,6 +76,16 @@ export function tameElongation(text) {
     .trim();
 }
 
+// Does this message CLAIM to have sent/attached content (when the system isn't actually sending
+// any), or use bot-sounding / wrong-platform words ("freebie", "dms")? The bot kept saying "i just
+// sent u a freebie" / "check your dms" while nothing went out — hard-block it.
+export function claimsSentContent(text) {
+  const t = (text || '').toLowerCase();
+  return /\b(i (just )?sent (u|you|ya|that|it)|just sent (u|you|ya|that|it)|check (ur|your|the) dms?|in (ur|your) dms?|sent (u|you|ya) (a|somethin|something|somthin|a lil|the|that|it)|here(’|')?s? (a )?(lil|little) (sum|something|somethin|gift|freebie|treat)|i got (u|you) (somethin|something|a lil|a little))\b/.test(t)
+    || /\bdms?\b/.test(t)        // Fanvue has no DMs — everything is in this chat
+    || /\bfreebie\b/.test(t);    // sounds like a bot
+}
+
 // Roleplay emotes the bot must never text ("smirk", "*bites lip*", "giggles"). Real people
 // don't narrate their actions in a text.
 const ACTION_RE = /\b(smirks?|smirking|giggles?|giggling|winks?|winking|blushes?|blushing|bites?\s+(?:my|her)?\s*lips?|licks?\s+(?:my|her)?\s*lips?|moans?|moaning|purrs?|grins?|smiles?|smiling|shrugs?|laughs?|leans?\s+in|whispers?|pouts?|twirls?)\b/gi;

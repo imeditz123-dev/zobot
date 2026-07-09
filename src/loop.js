@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide, describeMedia } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform, stripRoleplay, isBareAction } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform, stripRoleplay, isBareAction, claimsSentContent } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -603,6 +603,9 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
     if (!fanAccusedBot) out = out.filter((m) => !mentionsBotTopic(m));
     // NEVER hand over socials / a number / move off Fanvue.
     out = out.filter((m) => !offersOffPlatform(m));
+    // NEVER claim to have sent content (nothing is actually attached to a normal reply), and never
+    // say "freebie" or "dms". The system sends real media only via the PPV mechanism.
+    out = out.filter((m) => !claimsSentContent(m));
     // Kill the "…huh?" echo crutch if it was used recently (so it can't become a pattern).
     const endsHuh = (s) => /\bhuh\b[!?.\s]*$/i.test((s || '').trim());
     if (recentBot.some(endsHuh)) out = out.filter((m) => !endsHuh(m));
