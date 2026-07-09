@@ -103,11 +103,13 @@ function buildSystem(ctx) {
   // ACTUAL image instead of complimenting blindly.
   let sys = base;
   if (ctx.fan_media_note) {
-    sys += `\n\n## 📸 THE FAN JUST SENT YOU A PHOTO/VIDEO — react to it!\nWhat's actually in it: "${ctx.fan_media_note}"\n` +
-      `Acknowledge what they sent naturally and specifically based on what's actually in it (their ` +
-      `face, body, what they're doing, the vibe). This is the ONE time physical compliments are ` +
-      `earned — but keep it real, not over the top. If it's them being sexual/explicit, match that ` +
-      `energy. Do NOT ignore that they sent it and carry on with your own agenda.`;
+    sys += `\n\n## 📸 THE FAN JUST SENT YOU A PHOTO/VIDEO — react to it FIRST!\nWhat's actually in it: "${ctx.fan_media_note}"\n` +
+      `Your VERY FIRST message must be your reaction to this photo/video — react to it BEFORE any ` +
+      `other topic, question, or agenda, the way a real person immediately responds to a pic someone ` +
+      `just sent. Be natural and specific about what's actually in it (their face, body, what they're ` +
+      `doing, the vibe). This is the ONE time physical compliments are earned — keep it real, not over ` +
+      `the top. If it's sexual/explicit, match that energy. NEVER lead with something else and mention ` +
+      `the pic later — that reads as fake and delayed.`;
   }
   // On a regenerate pass, hard-ban the lines that just got rejected as repeats.
   if (ctx.avoid?.length) {

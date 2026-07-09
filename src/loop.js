@@ -500,7 +500,7 @@ export async function handleChat(chat, settings) {
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
   // Pass the message we're replying to; if the fan sends another before we finish
   // "reading + typing", we abort and let the next cycle reply to everything at once.
-  sendReply(userUuid, decision, stepToOffer, settings, msgUuid(newestFan), regenerate, fanAccusedBot).catch((e) =>
+  sendReply(userUuid, decision, stepToOffer, settings, msgUuid(newestFan), regenerate, fanAccusedBot, Boolean(fanMediaNote)).catch((e) =>
     console.error(`[loop] send failed (${userUuid}): ${e.message}`));
 }
 
@@ -550,7 +550,7 @@ async function sendOpener(userUuid, settings) {
  * typing delay before EACH message (supports 1-2 messages), then the optional PPV.
  * Re-checks human takeover before every send so you can always cut in.
  */
-async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, regenerate, fanAccusedBot) {
+async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, regenerate, fanAccusedBot, reactingToMedia) {
   // Stop this reply if YOU took over, OR the fan sent a newer message (they're still
   // typing) — in which case the next cycle replies to the whole burst at once.
   const shouldAbort = async () => {
@@ -565,8 +565,10 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
 
   const done = () => emitActivity(userUuid, 'idle');
 
-  // "See" the message a little after it arrives ("reading…" countdown), then re-check.
-  const viewSec = randInt(0, settings.view_delay_max_seconds ?? 20);
+  // "See" the message a little after it arrives ("reading…" countdown), then re-check. When
+  // reacting to a photo/video, react FAST (people respond to a pic right away) — the vision
+  // analysis already cost time, so don't add more reading delay on top.
+  const viewSec = reactingToMedia ? 0 : randInt(0, settings.view_delay_max_seconds ?? 20);
   emitActivity(userUuid, 'reading', viewSec);
   await sleep(viewSec * 1000);
   let stop = await shouldAbort();
