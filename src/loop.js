@@ -369,7 +369,7 @@ export async function handleChat(chat, settings) {
     : coolNow
     ? `PPV is ON COOLDOWN (they declined or ignored a paid unlock). Do NOT offer, mention, or hint at paid content. Switch into a sweet, SHY, innocent-girl vibe — a little bashful, soft, with the occasional light playful tease, but mostly just rebuild rapport and connection. No selling at all right now.`
     : resendAllowed
-      ? `They were sent this locked content before but never unlocked it. You may give them ANOTHER chance at the SAME content now if the moment feels right — flirt it up and re-offer it (set offer_next_ppv true). Don't be pushy; if they're not into it, just keep chatting.`
+      ? `The cooldown has passed, so you're ALLOWED to re-offer the same locked content — but ONLY when the moment is genuinely flirty/hot. If you're mid a flat/normal topic (sports, work, daily life), do NOT drop the PPV in; steer things sexual first and offer once there's tension. If they're not feeling it, just keep chatting.`
       : isResendStep
         ? `You sent a PAID PPV they have NOT unlocked yet (confirmed — they really didn't open it). Do NOT resend or offer NEW content. Give a DIRECT call-to-action to open it: if they're ignoring it or asking what's inside — "open it n see 😏", "unlock it babe i think u'll like what u see". After a couple messages with it still not opened, you may hit them with a soft guilt CTA ONCE: "u didn't even open what i sent :(", "kinda hurts u haven't opened it yet 🥺". Be clear it's the locked message. Say it once — don't nag on repeat.`
         : !nextStep
@@ -378,9 +378,7 @@ export async function handleChat(chat, settings) {
             ? `PPV is available, but suggested pacing is ~${suggested} fan messages since the last step and only ${sinceStep} have passed. Prefer to wait unless the fan is actively asking for content.`
             : !warmEnough
               ? `The next step (${nextPriceStr} unlock) is available, but this fan isn't warm enough yet — build more attraction/flirtation first, don't offer cold.`
-              : sinceStep >= 12
-                ? `You've been chatting a LONG time (${sinceStep} msgs) without moving the storyline. The next step is a ${nextPriceStr} unlock: "${nextStep.teaser || ''}". OFFER IT NOW — set offer_next_ppv=true and work the teaser in naturally. Stop stalling (only hold off if they're upset/arguing this very moment).`
-                : `The fan is warm and it's a good moment — you SHOULD offer the next step (${nextPriceStr} unlock) soon. Set offer_next_ppv=true and slide it in naturally. Don't just chat forever without progressing.`;
+              : `The next step is a ${nextPriceStr} unlock: "${nextStep.teaser || ''}". You SHOULD move toward offering it — BUT timing matters: only drop it when there's real flirting/sexual TENSION in the moment. If the convo is currently on a flat/normal topic (sports, work, day-to-day), do NOT force the PPV into it — first steer things flirty and build a little heat, THEN offer it naturally. A PPV dropped into a random non-sexual moment feels robotic and kills the sale.`;
 
   // ---- DECIDE ----
   const decideCtx = {
@@ -492,12 +490,15 @@ export async function handleChat(chat, settings) {
   // no offer just because the model forgot to set offer_next_ppv (this stranded Sean for 73 msgs).
   // If it's clearly time and the vibe is fine, offer it even if the model didn't flag it.
   const calmVibe = !fanAccusedBot && !decision.fan_declined_ppv;
-  // Offer the step when the model forgot to: either the fan is BEGGING for content (offer now — no
-  // reason to make an eager fan wait), or a warm fan has gone many messages with no offer (anti-stall).
+  // Only nudge an offer when THIS moment is actually hot — use the model's read of the CURRENT turn
+  // (decision.interest_level), NOT the stored interest (which stays high from earlier flirting and
+  // would fire a PPV into a flat topic like sports). Force it only if: the fan is BEGGING, or the
+  // moment is genuinely flirty/heated AND it's been a while with no offer.
+  const heatedNow = (decision.interest_level || 0) >= (paidNext ? 7 : 4);
   if (stepToOffer && calmVibe && !decision.offer_next_ppv
-      && (decision.fan_requesting_content || (warmEnough && (fan.messages_since_last_step || 0) >= 12))) {
+      && (decision.fan_requesting_content || (heatedNow && (fan.messages_since_last_step || 0) >= 10))) {
     decision.offer_next_ppv = true;
-    console.log(`[loop] ${userUuid}: forcing offer — ${decision.fan_requesting_content ? 'fan begging for content' : 'anti-stall after ' + (fan.messages_since_last_step || 0) + ' msgs'}`);
+    console.log(`[loop] ${userUuid}: forcing offer — ${decision.fan_requesting_content ? 'fan begging' : 'heated moment + stalled'}`);
   }
 
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
