@@ -1,6 +1,6 @@
 import { fanvue } from './fanvue.js';
 import { decide, describeMedia } from './brain.js';
-import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform, stripRoleplay, isBareAction, claimsSentContent } from './text.js';
+import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform, stripRoleplay, isBareAction, claimsSentContent, isBareGreeting } from './text.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -592,6 +592,9 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
     let out = splitIntoMessages(rawMessages || []).map((m) => tameElongation(stripRoleplay((m || '').trim()))).filter(Boolean);
     // Drop bare roleplay emotes the bot should never text ("smirk", "*bites lip*", "giggles").
     out = out.filter((m) => !isBareAction(m));
+    // Mid-conversation, drop bare greetings ("heyy", "hey nick", "whats good") — they only belong
+    // in an opener; here they mean the model glitched/deflected. (recentBot non-empty = established.)
+    if (recentBot.length) out = out.filter((m) => !isBareGreeting(m));
     // Don't repeat the fan's name in back-to-back messages: if the last bot line already used
     // it, strip it from new lines; never use it more than once within this batch either.
     let nameUsed = Boolean(lastBot && lineHasName(lastBot));

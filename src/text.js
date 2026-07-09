@@ -86,6 +86,14 @@ export function claimsSentContent(text) {
     || /\bfreebie\b/.test(t);    // sounds like a bot
 }
 
+// Is the whole message just a bare greeting ("hey", "heyy nick", "whats good")? These only make
+// sense as an opener — mid-conversation they mean the model deflected/glitched, so drop them.
+export function isBareGreeting(text) {
+  const t = (text || '').toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t || t.split(' ').length > 3) return false;
+  return /^(hey+|hi+|hello+|yo+|heya|hiya|sup|wsp|wassup|whats good|whats up|what up|wyd|hey there)( \w+)?$/.test(t);
+}
+
 // Roleplay emotes the bot must never text ("smirk", "*bites lip*", "giggles"). Real people
 // don't narrate their actions in a text.
 const ACTION_RE = /\b(smirks?|smirking|giggles?|giggling|winks?|winking|blushes?|blushing|bites?\s+(?:my|her)?\s*lips?|licks?\s+(?:my|her)?\s*lips?|moans?|moaning|purrs?|grins?|smiles?|smiling|shrugs?|laughs?|leans?\s+in|whispers?|pouts?|twirls?)\b/gi;
