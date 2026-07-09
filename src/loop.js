@@ -215,6 +215,32 @@ export async function handleChat(chat, settings) {
   catch (e) { console.warn(`[loop] listChatMedia failed (${userUuid}): ${e.message}`); }
   const chatMediaByUuid = new Map(chatMediaList.map((it) => [it.uuid, it]));
   const chatMediaUuids = new Set(chatMediaList.map((it) => it.uuid));
+  // Media the fan has actually UNLOCKED/paid for (reliable purchase signal — the media's own
+  // purchasedAt, which our old message-based check kept missing).
+  const purchasedMedia = new Set(chatMediaList.filter((it) => it.purchasedAt).map((it) => it.uuid));
+
+  // ---- RECONCILE PURCHASES (chat media is the source of truth) ----
+  // If a paid step we sent now has all its media unlocked, mark it purchased, credit the spend,
+  // advance, and clear any cooldown — so the bot actually moves to the next step (this is why
+  // Sean's $19.99 unlock wasn't advancing him).
+  if (purchasedMedia.size) {
+    const slRec = await db.getStoryline(fan.current_storyline_id);
+    const stepsRec = slRec ? await db.getSteps(slRec.id) : [];
+    const progRec = await db.progressFor(userUuid);
+    for (const p of progRec) {
+      if (p.status === 'purchased') continue;
+      const step = stepsRec.find((s) => s.id === p.step_id);
+      if (!step || (step.price_cents || 0) <= 0) continue;
+      if (step.media_uuids?.length && step.media_uuids.every((u) => purchasedMedia.has(u))) {
+        await db.markPpvPurchased(userUuid, step.id);
+        const spend = (fan.total_spend_cents || 0) + (p.price_cents || step.price_cents || 0);
+        const cs = Math.max(fan.current_step || 0, step.step_number);
+        await db.updateFan(userUuid, { current_step: cs, total_spend_cents: spend, ppv_cooldown_until: null });
+        fan.current_step = cs; fan.total_spend_cents = spend; fan.ppv_cooldown_until = null;
+        console.log(`[loop] ${userUuid} PURCHASE reconciled — step ${step.step_number} unlocked ($${(step.price_cents / 100).toFixed(2)})`);
+      }
+    }
+  }
 
   // ---- "SEE" A PHOTO THE FAN SENT ----
   // Fan-uploaded media isn't reachable via getMedia (404), but the chat media list has signed
@@ -326,7 +352,7 @@ export async function handleChat(chat, settings) {
     : resendAllowed
       ? `They were sent this locked content before but never unlocked it. You may give them ANOTHER chance at the SAME content now if the moment feels right — flirt it up and re-offer it (set offer_next_ppv true). Don't be pushy; if they're not into it, just keep chatting.`
       : isResendStep
-        ? `You sent a PAID PPV recently that isn't unlocked yet. Do NOT resend or offer new content. You MAY at most once softly check in ("lemme know what u think 👀") — but NEVER accuse them of not opening it or imply they're cheap. They've spent $${((fan.total_spend_cents || 0) / 100).toFixed(2)} with you; be warm. Otherwise just chat.`
+        ? `You sent a PAID PPV that isn't unlocked yet. Do NOT resend or offer NEW content. If they IGNORE it or ask what it was / what's inside, tell them DIRECTLY and playfully to open/unlock it — "open it n see 😏", "unlock it babe, i think u'll like what u see", "u gotta open the one i sent to find out". Be clear it's the locked message they need to open, don't be vague. Just don't nag repeatedly or guilt-trip — say it, then keep chatting.`
         : !nextStep
           ? 'No further PPV steps are available for this fan right now.'
           : sinceStep < suggested
