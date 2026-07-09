@@ -299,6 +299,25 @@ export async function handleChat(chat, settings) {
       console.log(`[loop] ${userUuid} had no valid progression — resumed on "${storyline?.name}"`);
     }
   }
+  // AUTO-ADVANCE after the STARTING arch (intro): once the fan has finished it AND the 24h
+  // between-progression buffer has passed, move them to the default next arch (script2). We only
+  // auto-advance FROM the starting arch — any further arch is assigned manually. The offer of the
+  // new arch's first step still waits for a natural moment (normal pacing), not forced instantly.
+  if (storyline?.is_starting && steps.length > 0 && steps.every(stepDone)
+      && fan.next_progression_allowed_at && new Date(fan.next_progression_allowed_at) <= new Date()) {
+    const nextArch = await db.nextStorylineAfter(storyline.order_index || 0);
+    if (nextArch && nextArch.id !== fan.current_storyline_id) {
+      await db.updateFan(userUuid, {
+        current_storyline_id: nextArch.id, current_step: 0,
+        next_progression_allowed_at: null, messages_since_last_step: 0,
+      });
+      fan.current_storyline_id = nextArch.id; fan.current_step = 0;
+      fan.next_progression_allowed_at = null; fan.messages_since_last_step = 0;
+      storyline = await db.getStoryline(nextArch.id);
+      steps = await db.getSteps(nextArch.id);
+      console.log(`[loop] ${userUuid} finished intro + 24h passed — advanced to "${storyline?.name}"`);
+    }
+  }
   const history = await db.recentMessages(userUuid, 35);
 
   const deliveredStepIds = new Set(steps.filter(stepDone).map((s) => s.id));
