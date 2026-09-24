@@ -949,9 +949,9 @@ $('testInput').addEventListener('keydown',e=>{if(e.key==='Enter')testSend();});
   await loadSettings();await refreshConn();await loadStats();
   await loadFans();await loadVault();await loadProgs();
   syncTestMode();sse();pollSync();pollVault();
-  setInterval(loadSettings,20000);
-  setInterval(refreshInbox,20000); // fallback refresh so new messages show even without realtime
-  setInterval(renderActivity,250); // live reading/typing countdowns
+  setInterval(loadSettings,120000); // settings rarely change; realtime not needed
+  setInterval(refreshInbox,120000); // fallback only — realtime (SSE) already pushes new messages live; big egress saver
+  setInterval(renderActivity,250); // live reading/typing countdowns (local only, no DB reads)
 })();
 </script>
 </body>

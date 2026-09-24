@@ -5,6 +5,22 @@ export const db = createClient(config.supabase.url, config.supabase.serviceRoleK
   auth: { persistSession: false },
 });
 
+// --- Tiny TTL cache (egress saver) ------------------------------
+// Progressions/steps rarely change but the loop reads them on every reply. Cache them briefly and
+// clear the cache the moment they're edited, so behavior is identical but we stop re-downloading
+// the same rows thousands of times a day.
+const _cache = new Map();
+function cacheGet(key, ttlMs) {
+  const e = _cache.get(key);
+  if (e && Date.now() - e.t < ttlMs) return e.v;
+  return undefined;
+}
+function cacheSet(key, v) { _cache.set(key, { t: Date.now(), v }); return v; }
+function cacheClearProgressions() {
+  for (const k of _cache.keys()) if (k.startsWith('prog:')) _cache.delete(k);
+}
+const PROG_TTL = 120000; // 2 min
+
 // --- Settings (the control panel) -------------------------------
 export async function getSettings() {
   const { data, error } = await db.from('bot_settings').select('*').eq('id', 1).single();
@@ -59,11 +75,15 @@ export async function updateFan(uuid, fields) {
 // Driven by recent messages so brand-new subscribers show instantly at the top,
 // regardless of how many total fans you have.
 export async function inboxData(limit = 250) {
+  // Scan only the most recent messages to find the most-active fans (newest first). This is a
+  // DASHBOARD display query only — it does NOT affect which fans the bot replies to (that is
+  // driven by Fanvue's live chat list). Capped low to keep egress down; anyone who just messaged
+  // is in the newest rows, so they still show at the top.
   const { data: msgs } = await db
     .from('messages')
     .select('fan_uuid, role, content, created_at')
     .order('created_at', { ascending: false })
-    .limit(4000);
+    .limit(700);
   const order = [];
   const latest = new Map();
   for (const m of msgs || []) {
@@ -143,6 +163,8 @@ export async function botSentUuids(fan_uuid) {
 
 // --- PPV --------------------------------------------------------
 export async function startingStoryline() {
+  const c = cacheGet('prog:starting', PROG_TTL);
+  if (c !== undefined) return c;
   const { data } = await db
     .from('ppv_storylines')
     .select('*')
@@ -151,10 +173,13 @@ export async function startingStoryline() {
     .order('order_index')
     .limit(1)
     .maybeSingle();
-  return data;
+  return cacheSet('prog:starting', data || null);
 }
 
 export async function nextStorylineAfter(orderIndex) {
+  const key = 'prog:after:' + orderIndex;
+  const c = cacheGet(key, PROG_TTL);
+  if (c !== undefined) return c;
   const { data } = await db
     .from('ppv_storylines')
     .select('*')
@@ -163,22 +188,28 @@ export async function nextStorylineAfter(orderIndex) {
     .order('order_index')
     .limit(1)
     .maybeSingle();
-  return data;
+  return cacheSet(key, data || null);
 }
 
 export async function getStoryline(id) {
   if (!id) return null;
+  const key = 'prog:sl:' + id;
+  const c = cacheGet(key, PROG_TTL);
+  if (c !== undefined) return c;
   const { data } = await db.from('ppv_storylines').select('*').eq('id', id).maybeSingle();
-  return data;
+  return cacheSet(key, data || null);
 }
 
 export async function getSteps(storylineId) {
+  const key = 'prog:steps:' + storylineId;
+  const c = cacheGet(key, PROG_TTL);
+  if (c !== undefined) return c;
   const { data } = await db
     .from('ppv_steps')
     .select('*')
     .eq('storyline_id', storylineId)
     .order('step_number');
-  return data || [];
+  return cacheSet(key, data || []);
 }
 
 // --- Vault ------------------------------------------------------
@@ -198,44 +229,53 @@ export async function getVaultByUuids(uuids) {
 
 // --- Progression CRUD (dashboard) -------------------------------
 export async function listStorylinesWithSteps() {
+  const c = cacheGet('prog:withSteps', PROG_TTL);
+  if (c !== undefined) return c;
   const { data: storylines } = await db.from('ppv_storylines').select('*').order('order_index');
   const { data: steps } = await db.from('ppv_steps').select('*').order('step_number');
-  return (storylines || []).map((s) => ({
+  const out = (storylines || []).map((s) => ({
     ...s,
     steps: (steps || []).filter((st) => st.storyline_id === s.id),
   }));
+  return cacheSet('prog:withSteps', out);
 }
 
 export async function createStoryline(fields) {
   const { data, error } = await db.from('ppv_storylines').insert(fields).select().single();
   if (error) throw error;
+  cacheClearProgressions();
   return data;
 }
 
 export async function updateStoryline(id, fields) {
   const { error } = await db.from('ppv_storylines').update(fields).eq('id', id);
   if (error) throw error;
+  cacheClearProgressions();
 }
 
 export async function deleteStoryline(id) {
   const { error } = await db.from('ppv_storylines').delete().eq('id', id);
   if (error) throw error;
+  cacheClearProgressions();
 }
 
 export async function createStep(fields) {
   const { data, error } = await db.from('ppv_steps').insert(fields).select().single();
   if (error) throw error;
+  cacheClearProgressions();
   return data;
 }
 
 export async function updateStep(id, fields) {
   const { error } = await db.from('ppv_steps').update(fields).eq('id', id);
   if (error) throw error;
+  cacheClearProgressions();
 }
 
 export async function deleteStep(id) {
   const { error } = await db.from('ppv_steps').delete().eq('id', id);
   if (error) throw error;
+  cacheClearProgressions();
 }
 
 export async function recordPpvSent(fan_uuid, step_id, price_cents, fanvue_message_uuid) {
