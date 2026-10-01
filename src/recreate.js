@@ -355,12 +355,13 @@ async function ensureBucket() {
 }
 // One image can show several things (face + upper body, face + outfit, ...), so each image has a
 // SET of tags. "upper" = upper body, "body" = full body.
-const TAGS = ['face', 'upper', 'body', 'outfit', 'other'];
+const TAGS = ['face', 'upper', 'body', 'outfit', 'background', 'other'];
 function normTags(input) {
   const raw = Array.isArray(input) ? input.join(' ') : String(input || '');
   const s = raw.toLowerCase()
     .replace(/upper[\s_-]*body/g, 'upper').replace(/full[\s_-]*body/g, 'body')
-    .replace(/clothes|clothing|outfits?/g, 'outfit');
+    .replace(/clothes|clothing|outfits?/g, 'outfit')
+    .replace(/backgrounds?|\bbg\b|scene|setting|location|room/g, 'background');
   const set = new Set(s.split(/[\s,+/&-]+/).filter((t) => TAGS.includes(t)));
   const out = TAGS.filter((t) => set.has(t));
   return out.length ? out : ['other'];
@@ -405,10 +406,9 @@ async function imageToJpegs(inputPath) {
 
 // ---------------------------------------------------------------- 4. auto prompt
 const TEMPLATES = {
-  faceswap: 'Replace ONLY the face/identity of the main person in Video 1 with the person from the reference image(s). Keep the body, outfit, hair styling cues and everything else from Video 1 unless a reference image is marked as body/outfit.',
+  faceswap: 'Replace the face and hair of the woman in Video 1 with the exact face and hair from the reference image(s). Keep her body, outfit and everything else from Video 1.',
   fullswap: 'Replace the entire main person in Video 1 (face, body, skin, hair) with the person from the reference image(s), keeping Video 1\'s outfit unless an outfit reference is provided.',
-  swap_newoutfit: 'Replace the main person in Video 1 with the person from the face/body reference image(s) and dress them in the outfit shown in the outfit reference image.',
-  recreate: 'Recreate Video 1 shot-for-shot with the person from the reference image(s) as the performer: same choreography, timing, framing, camera movement, setting and lighting.',
+  recreate: 'Recreate Video 1 shot-for-shot with the person from the reference image(s) as the performer: same choreography, timing, framing and camera movement.',
   custom: '',
 };
 
@@ -416,19 +416,16 @@ const PROMPT_SYSTEM = `You write prompts for the Alibaba Wan 3.0 reference-to-vi
 Inputs are referred to ONLY by position: "Image 1", "Image 2", ... (the reference images, in the
 exact order listed below) and "Video 1" (the source clip). Use those exact names.
 
-Write ONE prompt of 90 to 170 words, flowing prose, no lists, no headings.
-Cover, in this order:
-1. Subject: who appears and which Image supplies what (face, upper body, full body, outfit). One image
-   may show several of these (e.g. face + outfit, or face + upper body); use it as the source for each
-   thing it shows, and say so (e.g. "her face and outfit from Image 1"). Describe the reference
-   identity precisely from the images so it locks: face shape, eye colour, eyebrows, nose, lips,
-   skin tone, hair colour/length/style, body type, any distinctive features.
-2. Action: reproduce Video 1's exact motion, choreography, gestures, timing, head turns and facial
-   expressions, describing the actual movement you see in the frames.
-3. Environment: keep Video 1's setting, background and props (describe them briefly).
-4. Visual direction: match Video 1's camera framing and camera movement and its lighting; photorealistic,
-   natural skin texture with pores, realistic hair movement, correct hands and fingers, identity
-   consistent in every frame, real phone-camera look.
+Keep it SIMPLE and plain: 3 to 6 short sentences, 50 to 110 words, everyday words, no lists.
+You are given a BASE prompt. Keep its meaning and structure (who is replaced, which Image supplies
+the face/hair, body, outfit and background, what stays the same as Video 1). The BASE prompt's choice
+of where the outfit and the background come from (Video 1 or a specific Image) is final; never change
+it. Improve it only by adding a few
+concrete words from what you actually see, e.g. the woman's hair colour and length from the Image,
+what she is doing in Video 1 (dancing, walking toward the camera, posing in a mirror) and the setting.
+One image may show several things (e.g. face + outfit); use it for each.
+Always keep: same movements, gestures, timing and facial expressions as the woman in Video 1; same
+camera angle and camera movement as Video 1; realistic, natural skin, real phone video look.
 Rules: never mention resolution, aspect ratio, fps or duration. Never use negative phrasing
 ("no", "without", "avoid", "don't"); say what you want instead. Output ONLY the prompt text.`;
 
@@ -442,9 +439,10 @@ async function extractFrames(videoPath, dur, dir) {
   return out;
 }
 
-async function writePrompt(job, refs, template, extra) {
+async function writePrompt(job, refs, template, extra, base) {
   const clip = job.edit || job.src;
-  const goal = [TEMPLATES[template] ?? '', String(extra || '').trim()].filter(Boolean).join(' ');
+  const goal = [TEMPLATES[template] ?? '', String(extra || '').trim()].filter(Boolean).join(' ')
+    + (base ? `\nBASE prompt: ${String(base).slice(0, 1500)}` : '');
   if (!config.gemini.apiKey) throw new Error('GEMINI_API_KEY is not set');
   const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
   const safetySettings = [HarmCategory.HARM_CATEGORY_HARASSMENT, HarmCategory.HARM_CATEGORY_HATE_SPEECH,
@@ -548,7 +546,7 @@ export function mountRecreate(app) {
     const refs = Array.isArray(req.body?.refs) ? req.body.refs.slice(0, 10) : [];
     if (!refs.length) return res.status(400).json({ error: 'pick at least one reference image first' });
     try {
-      res.json({ prompt: await writePrompt(job, refs, req.body?.template, req.body?.extra) });
+      res.json({ prompt: await writePrompt(job, refs, req.body?.template, req.body?.extra, req.body?.base) });
     } catch (e) {
       res.status(500).json({ error: e.message.slice(0, 400) });
     }

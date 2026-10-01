@@ -175,11 +175,18 @@
 <div class="card locked" id="c4">
   <div class="step">4 · Prompt</div>
   <div class="chips" id="tplChips"></div>
+  <label>Outfit</label>
+  <div class="chips" id="outfitChips"></div>
+  <label>Background</label>
+  <div class="chips" id="bgChips"></div>
   <label>Extra direction (optional)</label>
   <input type="text" id="extra" placeholder="e.g. make her hair darker, keep the mirror" />
-  <button class="wide sec" id="autoBtn">✨ Auto-write prompt from my images + this clip</button>
-  <label>Prompt (edit freely; Image N = your N-th pick, Video 1 = the clip)</label>
+  <label>Prompt <small>(fills in automatically from your picks; edit freely)</small></label>
   <textarea id="prompt"></textarea>
+  <div class="row" style="margin-top:8px">
+    <button class="sec grow" id="resetPromptBtn">↺ Reset to simple prompt</button>
+    <button class="sec grow" id="autoBtn">✨ AI version (looks at clip)</button>
+  </div>
   <div class="status" id="promptStatus"></div>
 </div>
 
@@ -237,12 +244,14 @@ const fmt = (s) => (Math.max(0, s || 0)).toFixed(1) + 's';
 const WAN_ASPECTS = ['9:16','1:1','16:9','4:3','3:4'];
 const PRICES = { '480p':0.075, '720p':0.15, '1080p':0.30 };
 const TEMPLATES = [
-  ['faceswap','Face swap'], ['fullswap','Full body swap'], ['swap_newoutfit','Swap + new outfit'],
-  ['recreate','Recreate scene'], ['custom','Custom'],
+  ['faceswap','Face swap'], ['fullswap','Full body swap'], ['recreate','Recreate scene'], ['custom','Custom'],
 ];
+// Where the outfit / background come from (step 4 chips)
+const OUTFIT_OPTS = [['video','Same as video'], ['image','From my outfit image']];
+const BG_OPTS = [['video','Same as video'], ['image','From my background image']];
 // One image can show several things, so images carry a SET of tags.
-const TAGS = ['face','upper','body','outfit','other'];
-const TAG_LABEL = { face:'Face', upper:'Upper body', body:'Full body', outfit:'Outfit', other:'Other' };
+const TAGS = ['face','upper','body','outfit','background','other'];
+const TAG_LABEL = { face:'Face', upper:'Upper body', body:'Full body', outfit:'Outfit', background:'Background', other:'Other' };
 const tagText = (tags) => (tags || ['other']).map((t) => TAG_LABEL[t] || t).join(' + ');
 
 // ---------- password (stored once; can arrive via ?pass= from the Shortcut) ----------
@@ -496,7 +505,7 @@ async function loadLibrary() {
     selected = selected.filter((f) => library.some((i) => i.file === f));
     setStatus('libStatus', library.length ? '' : 'Library is empty. Add your model\'s face and body photos.');
   } catch (e) { setStatus('libStatus', e.message, 'err'); }
-  renderGrid();
+  renderGrid(); refreshPrompt();
 }
 function renderGrid() {
   const items = library.filter((i) => roleFilter === 'all' || (i.tags || []).includes(roleFilter));
@@ -512,7 +521,7 @@ function renderGrid() {
     if (e.target.dataset.e) return tileMenu(e.target.dataset.e);
     const f = t.dataset.f, k = selected.indexOf(f);
     if (k >= 0) selected.splice(k, 1); else if (selected.length < 10) selected.push(f);
-    store.set('recreate_sel', JSON.stringify(selected)); renderGrid(); updateCost();
+    store.set('recreate_sel', JSON.stringify(selected)); renderGrid(); updateCost(); refreshPrompt();
   });
   const picks = selected.map((f, k) => { const i = library.find((x) => x.file === f); return `Image ${k+1} = ${i ? tagText(i.tags) + (i.name && i.name!=='ref' ? ' (' + i.name + ')' : '') : '?'}`; });
   $('picked').textContent = picks.length ? picks.join(' · ') : 'Nothing picked yet. Tip: pick the face shot first.';
@@ -600,12 +609,79 @@ $('addGo').onclick = async () => {
 // ================= 4. PROMPT =================
 function buildTpl() {
   $('tplChips').innerHTML = TEMPLATES.map(([k,l]) => `<button class="chip${k===tpl?' on':''}" data-t="${k}">${l}</button>`).join('');
-  $('tplChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { tpl = b.dataset.t; store.set('recreate_tpl', tpl); buildTpl(); });
+  $('tplChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { tpl = b.dataset.t; store.set('recreate_tpl', tpl); buildTpl(); refreshPrompt(true); });
+  const chipRow = (id, opts, cur, set) => {
+    $(id).innerHTML = opts.map(([v,l]) => `<button class="chip${v===cur?' on':''}" data-v="${v}">${l}</button>`).join('');
+    $(id).querySelectorAll('.chip').forEach((b) => b.onclick = () => { set(b.dataset.v); buildTpl(); refreshPrompt(true); });
+  };
+  chipRow('outfitChips', OUTFIT_OPTS, outfitSrc, (v) => { outfitSrc = v; store.set('recreate_outfit', v); });
+  chipRow('bgChips', BG_OPTS, bgSrc, (v) => { bgSrc = v; store.set('recreate_bg', v); });
+  const hide = tpl === 'custom';
+  for (const id of ['outfitChips','bgChips']) { $(id).classList.toggle('hidden', hide); $(id).previousElementSibling.classList.toggle('hidden', hide); }
+}
+let outfitSrc = store.get('recreate_outfit', 'video'), bgSrc = store.get('recreate_bg', 'video');
+if (tpl === 'swap_newoutfit') { tpl = 'fullswap'; outfitSrc = 'image'; }   // old template, now a chip
+
+// Simple, realistic prompt built instantly from the picked images' tags + the template.
+// "Image N" = N-th pick, "Video 1" = the clip (how Wan names its inputs).
+const imgList = (nums) => nums.length === 1 ? `Image ${nums[0]}` : `Images ${nums.slice(0, -1).join(', ')} and ${nums[nums.length - 1]}`;
+function simplePrompt() {
+  const picks = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean);
+  const extra = $('extra').value.trim();
+  if (tpl === 'custom') return extra;
+  if (!picks.length) return '';
+  const all = picks.map((_, k) => k + 1);
+  const withTag = (...t) => picks.map((p, k) => (p.tags || []).some((x) => t.includes(x)) ? k + 1 : 0).filter(Boolean);
+  const face = withTag('face').length ? withTag('face') : [all[0]];
+  const body = withTag('body', 'upper');
+  // an image tagged Outfit/Background; if none is tagged, fall back to the last pick that isn't the face shot
+  const lastOther = () => { const o = all.filter((n) => !face.includes(n)); return [o.length ? o[o.length - 1] : all[all.length - 1]]; };
+  const outfit = outfitSrc === 'image' ? (withTag('outfit').length ? withTag('outfit') : lastOther()) : [];
+  const bg = bgSrc === 'image' ? (withTag('background').length ? withTag('background') : lastOther()) : [];
+  const same = `She does exactly the same movements, gestures, dance, timing and facial expressions as the woman in Video 1, with the same ${bg.length ? 'camera angle and camera movement' : 'background, camera angle, camera movement and lighting'}.`;
+  const real = 'Realistic, natural skin texture, looks like a real phone video.';
+  const s = [];
+  if (tpl === 'faceswap') {
+    s.push(`Replace the woman's face and hair in Video 1 with the exact face and hair of the woman in ${imgList(face)}.`);
+    if (outfit.length) s.push(`Keep her body the same as in Video 1. She wears the exact outfit from ${imgList(outfit)}.`);
+    else s.push('Keep her body and outfit exactly the same as in Video 1.');
+  } else {
+    const who = [...new Set([...face, ...body])].sort((a, b) => a - b);
+    s.push(tpl === 'recreate'
+      ? `Recreate Video 1 with the woman from ${imgList(who)} as the woman in it.`
+      : `Replace the woman in Video 1 with the woman in ${imgList(who)}.`);
+    if (body.length && body.join() === face.join()) s.push(`She has the exact face, hair and body from ${imgList(face)}.`);
+    else s.push(`She has the exact face and hair from ${imgList(face)}${body.length ? ` and the exact body from ${imgList(body)}` : ''}.`);
+    if (outfit.length) s.push(`She wears the exact outfit from ${imgList(outfit)}.`);
+    else s.push('Keep her outfit exactly the same as in Video 1.');
+  }
+  if (bg.length) s.push(`Place her in the exact background and setting from ${imgList(bg)}, with lighting that matches it.`);
+  s.push(same);
+  if (extra) s.push(/[.!?]$/.test(extra) ? extra : extra + '.');
+  s.push(real);
+  return s.join(' ');
+}
+// Auto-fill unless the user has typed their own changes (then only the Reset button or a template tap overwrites).
+let lastAuto = store.get('recreate_lastauto');
+function refreshPrompt(force) {
+  const picks = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean);
+  const has = (t) => picks.some((p) => (p.tags || []).includes(t));
+  const miss = [outfitSrc === 'image' && !has('outfit') && 'Outfit', bgSrc === 'image' && !has('background') && 'Background'].filter(Boolean);
+  if (tpl !== 'custom' && picks.length && miss.length)
+    setStatus('promptStatus', `Heads up: none of your picks is tagged ${miss.join(' or ')}, so I used your last pick for it. Pick that image in step 3 (or tag it via ⋯ then 2).`, 'warn');
+  else if ($('promptStatus').classList.contains('warn')) setStatus('promptStatus', '');
+  const cur = $('prompt').value;
+  if (!force && cur.trim() && cur !== lastAuto) return;
+  const p = simplePrompt();
+  $('prompt').value = p; lastAuto = p;
+  store.set('recreate_prompt', p); store.set('recreate_lastauto', p);
+  updateCost?.();
 }
 $('prompt').value = store.get('recreate_prompt');
 $('prompt').oninput = () => store.set('recreate_prompt', $('prompt').value);
 $('extra').value = store.get('recreate_extra');
-$('extra').oninput = () => store.set('recreate_extra', $('extra').value);
+$('extra').oninput = () => { store.set('recreate_extra', $('extra').value); refreshPrompt(); };
+$('resetPromptBtn').onclick = () => { refreshPrompt(true); setStatus('promptStatus', ''); };
 
 $('autoBtn').onclick = async () => {
   const refs = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean).map((i) => ({ url:i.url, role:tagText(i.tags).toLowerCase(), name:i.name }));
@@ -614,9 +690,9 @@ $('autoBtn').onclick = async () => {
   $('autoBtn').disabled = true;
   setStatus('promptStatus','<span class="spin"></span>Studying your images and the clip (about 20 to 40 seconds)…');
   try {
-    const r = await api('/autoprompt', { jobId, refs, template:tpl, extra:$('extra').value });
+    const r = await api('/autoprompt', { jobId, refs, template:tpl, extra:$('extra').value, base: simplePrompt() });
     $('prompt').value = r.prompt; store.set('recreate_prompt', r.prompt);
-    setStatus('promptStatus','✅ Prompt written. Tweak it if you like.','ok');
+    setStatus('promptStatus','✅ AI version written. Tap Reset to go back to the simple one.','ok');
   } catch (e) { setStatus('promptStatus', e.message, 'err'); }
   $('autoBtn').disabled = false;
 };
