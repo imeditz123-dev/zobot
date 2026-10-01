@@ -317,23 +317,27 @@ async function renderEdit(job, { start, end, crop }) {
   const cx = even(clamp(c.x, 0, 1) * src.w), cy = even(clamp(c.y, 0, 1) * src.h);
   const x = Math.min(cx, src.w - cw), y = Math.min(cy, src.h - ch);
 
-  // output size: long side up to 1280 (Wan outputs <= 1080p anyway), short side >= 240
-  let scale = Math.min(1, 1280 / Math.max(cw, ch));
-  if (Math.min(cw, ch) * scale < 240) scale = 240 / Math.min(cw, ch);
+  // Keep the source resolution. Never downscale; only upscale if the short side is under Wan's
+  // 240px minimum. Skip the crop filter entirely when the box is the full frame.
+  const full = x === 0 && y === 0 && cw === src.w && ch === src.h;   // odd sizes still crop 1px (x264 needs even)
+  const cropped = !(x === 0 && y === 0 && cw >= src.w - 1 && ch >= src.h - 1);
+  const scale = Math.min(cw, ch) < 240 ? 240 / Math.min(cw, ch) : 1;
   const tw = even(cw * scale), th = even(ch * scale);
+  const vf = [full ? null : `crop=${cw}:${ch}:${x}:${y}`, scale !== 1 ? `scale=${tw}:${th}:flags=lanczos` : null, 'setsar=1']
+    .filter(Boolean).join(',');
 
   const out = join(job.dir, `edit_${Date.now()}.mp4`);
   const enc = await getEncoderArgs();
   await run(FFMPEG, [
     '-y', '-ss', s.toFixed(3), '-i', src.path, '-t', len.toFixed(3),
-    '-vf', `crop=${cw}:${ch}:${x}:${y},scale=${tw}:${th}:flags=lanczos,setsar=1`,
+    '-vf', vf,
     ...enc, '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out,
   ], { timeoutMs: 240000 });
 
   const info = await probe(out);
   const size = (await stat(out)).size;
   if (size > 100 * 1024 * 1024) throw new Error('edited clip is over 100 MB (Wan limit); trim it shorter');
-  job.edit = { path: out, token: registerFile(out, job.id), ...info, start: s, end: e };
+  job.edit = { path: out, token: registerFile(out, job.id), ...info, start: s, end: e, cropped, srcW: src.w, srcH: src.h };
   logLine(job, `edited: ${info.w}x${info.h}, ${info.dur.toFixed(1)}s`);
   return job.edit;
 }
@@ -531,7 +535,7 @@ export function mountRecreate(app) {
     if (!job.src) return res.status(400).json({ error: 'no source video yet' });
     try {
       const ed = await renderEdit(job, req.body || {});
-      res.json({ url: fileUrl(req, ed.token), w: ed.w, h: ed.h, dur: ed.dur, start: ed.start, end: ed.end });
+      res.json({ url: fileUrl(req, ed.token), w: ed.w, h: ed.h, dur: ed.dur, start: ed.start, end: ed.end, cropped: ed.cropped, srcW: ed.srcW, srcH: ed.srcH });
     } catch (e) {
       logLine(job, `edit failed: ${e.message.slice(0, 300)}`);
       res.status(500).json({ error: e.message.slice(0, 400) });

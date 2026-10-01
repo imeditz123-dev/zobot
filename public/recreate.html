@@ -365,7 +365,7 @@ function onSourceReady() {
 }
 
 function buildAspectChips() {
-  const opts = [['orig','Original'], ...WAN_ASPECTS.map((a)=>[a,a]), ['free','Freeform']];
+  const opts = [['orig','Original (no crop)'],...WAN_ASPECTS.map((a)=>[a,a]), ['free','Freeform']];
   $('aspectChips').innerHTML = opts.map(([v,l]) => `<button class="chip${v===aspectMode?' on':''}" data-a="${v}">${l}</button>`).join('');
   $('aspectChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => setAspect(b.dataset.a));
 }
@@ -477,7 +477,8 @@ $('applyBtn').onclick = async () => {
     const r = await api('/edit', { jobId, start:startT, end:endT, crop: aspectMode === 'orig' ? null : crop });
     job.edit = r;
     $('editVid').src = r.url; $('editedBox').classList.remove('hidden');
-    setStatus('editStatus', `✅ Edited clip ready: ${r.w}×${r.h}, ${fmt(r.dur)}. Change the trim/crop and apply again anytime.`, 'ok');
+    const how = r.cropped ? `cropped from ${r.srcW}×${r.srcH} to ${r.w}×${r.h}` : `full frame, not cropped, ${r.w}×${r.h} (original size)`;
+    setStatus('editStatus', `✅ Clip ready: ${how}, ${fmt(r.dur)}. Change the trim/crop and apply again anytime.`, 'ok');
     if (!durTouched) updateDur();
   } catch (e) { setStatus('editStatus', e.message, 'err'); }
   $('applyBtn').disabled = false;
