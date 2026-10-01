@@ -562,8 +562,14 @@ export function mountRecreate(app) {
     const dec = (d) => { const m = String(d || '').match(/^data:image\/[\w+.-]+;base64,(.+)$/); return m ? Buffer.from(m[1], 'base64') : null; };
     const full = dec(req.body?.full), thumb = dec(req.body?.thumb);
     if (!full || !thumb) return res.status(400).json({ error: 'send full + thumb as base64 image data URLs' });
-    try { res.json(await saveToLibrary({ role: req.body?.role, name: req.body?.name, full, thumb })); }
-    catch (e) { res.status(500).json({ error: e.message }); }
+    try {
+      const saved = await saveToLibrary({ role: req.body?.role, name: req.body?.name, full, thumb });
+      console.log(`[recreate] library: saved ${saved.file} (${Math.round(full.length / 1024)} KB)`);
+      res.json(saved);
+    } catch (e) {
+      console.error(`[recreate] library upload failed: ${e.message}`);
+      res.status(500).json({ error: e.message });
+    }
   });
 
   // Add from a link (e.g. "copy image address" on an asset in your WaveSpeed library)

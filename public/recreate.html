@@ -150,26 +150,23 @@
 </div>
 
 <!-- ============ 3. REFERENCES ============ -->
-<div class="card locked" id="c3">
+<div class="card" id="c3">
   <div class="step">3 · Your model <small>tap in order: Image 1, 2, 3…</small></div>
   <div class="chips" id="roleFilter"></div>
   <div class="grid" id="grid"></div>
   <div class="picked" id="picked"></div>
+  <label>New uploads get tagged as</label>
+  <div class="chips" id="addRole"></div>
+  <input type="text" id="addName" placeholder="Name (optional), e.g. Zoe" style="margin-top:8px" />
   <div class="row" style="margin-top:10px">
-    <button class="sec grow" id="addImgBtn">➕ Upload images</button>
+    <button class="grow" id="addImgBtn">➕ Upload images</button>
     <button class="sec grow" id="addUrlBtn">🔗 Add from link</button>
     <input type="file" id="imgFile" accept="image/*" multiple class="hidden" />
   </div>
-  <div id="addForm" class="hidden">
-    <label>Name (optional)</label>
-    <input type="text" id="addName" placeholder="e.g. Zoe" />
-    <label>What is it?</label>
-    <div class="chips" id="addRole"></div>
-    <div id="addUrlWrap" class="hidden">
-      <label>Image link (on WaveSpeed: open the asset, long-press, Copy image address)</label>
-      <input type="url" id="addUrl" placeholder="https://…" />
-    </div>
-    <button class="wide" id="addGo">Save to library</button>
+  <div id="addUrlWrap" class="hidden">
+    <label>Image link (on WaveSpeed: open the asset, long-press, Copy image address)</label>
+    <input type="url" id="addUrl" placeholder="https://…" />
+    <button class="wide" id="addGo">Save link to library</button>
   </div>
   <div class="status" id="libStatus"></div>
 </div>
@@ -320,7 +317,7 @@ $('videoFile').onchange = () => {
 function resetAll() {
   clearTimeout(pollT); jobId = null; job = null; liveSig = '';
   $('log').classList.add('hidden'); $('editedBox').classList.add('hidden');
-  ['c2','c3','c4','c5'].forEach((id) => $(id).classList.add('locked'));
+  ['c2','c4','c5'].forEach((id) => $(id).classList.add('locked'));   // library (c3) stays usable
   setStatus('editStatus',''); setStatus('genStatus',''); $('live').innerHTML='';
   outAspectTouched = false; durTouched = false;
 }
@@ -529,15 +526,19 @@ async function tileMenu(file) {
   } catch (e) { setStatus('libStatus', e.message, 'err'); }
 }
 
-let addMode = null, addRole = 'face';
+let addRole = store.get('recreate_addrole', 'face');
 function buildAddRole() {
   $('addRole').innerHTML = ROLES.map((r) => `<button class="chip${r===addRole?' on':''}" data-r="${r}">${r}</button>`).join('');
-  $('addRole').querySelectorAll('.chip').forEach((b) => b.onclick = () => { addRole = b.dataset.r; buildAddRole(); });
+  $('addRole').querySelectorAll('.chip').forEach((b) => b.onclick = () => { addRole = b.dataset.r; store.set('recreate_addrole', addRole); buildAddRole(); });
 }
-$('addImgBtn').onclick = () => { addMode = 'file'; $('imgFile').click(); };
-$('addUrlBtn').onclick = () => { addMode = 'url'; $('addForm').classList.remove('hidden'); $('addUrlWrap').classList.remove('hidden'); buildAddRole(); };
-$('imgFile').onchange = () => { if (!$('imgFile').files.length) return; $('addForm').classList.remove('hidden'); $('addUrlWrap').classList.add('hidden'); buildAddRole();
-  setStatus('libStatus', `${$('imgFile').files.length} image(s) chosen. Set the type, then Save.`); };
+$('addImgBtn').onclick = () => $('imgFile').click();
+$('addUrlBtn').onclick = () => { $('addUrlWrap').classList.toggle('hidden'); if (!$('addUrlWrap').classList.contains('hidden')) $('addUrl').focus(); };
+// Picking images saves them right away (no second "Save" tap to forget).
+$('imgFile').onchange = async () => {
+  const fl = [...$('imgFile').files];
+  $('imgFile').value = '';
+  if (fl.length) await saveImages(fl);
+};
 
 function resizeTo(img, maxSide, q) {
   const s = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
@@ -547,26 +548,39 @@ function resizeTo(img, maxSide, q) {
 }
 const loadImg = (file) => new Promise((ok, bad) => { const img = new Image(); img.onload = () => ok(img); img.onerror = () => bad(new Error('could not read ' + file.name)); img.src = URL.createObjectURL(file); });
 
-$('addGo').onclick = async () => {
-  $('addGo').disabled = true;
+async function saveImages(fl) {
+  $('addImgBtn').disabled = true;
   const name = $('addName').value.trim();
+  let ok = 0; const fails = [];
+  for (const [k, f] of fl.entries()) {
+    setStatus('libStatus', `<span class="spin"></span>Saving ${k+1} of ${fl.length} as <b>${addRole}</b>…`);
+    try {
+      const img = await loadImg(f);
+      await api('/library/upload', { role:addRole, name: name || f.name.replace(/\.[^.]+$/,''), full: resizeTo(img, 1280, 0.88), thumb: resizeTo(img, 320, 0.72) });
+      ok++;
+    } catch (e) { fails.push(`${f.name || 'image ' + (k+1)}: ${e.message}`); }
+  }
+  $('addImgBtn').disabled = false;
+  await loadLibrary();
+  if (fails.length) {
+    setStatus('libStatus', `Saved ${ok} of ${fl.length}. Failed: ${esc(fails.join('; '))}`, 'err');
+    alert(`${fails.length} image(s) did not save:\n\n${fails.join('\n')}`);
+  } else {
+    setStatus('libStatus', `✅ Saved ${ok} image${ok===1?'':'s'} to your library (tagged ${addRole})`, 'ok');
+  }
+}
+
+$('addGo').onclick = async () => {
+  const url = $('addUrl').value.trim();
+  if (!url) return setStatus('libStatus','Paste an image link first.','warn');
+  $('addGo').disabled = true;
+  setStatus('libStatus','<span class="spin"></span>Saving…');
   try {
-    if (addMode === 'url') {
-      const url = $('addUrl').value.trim(); if (!url) throw new Error('Paste an image link');
-      setStatus('libStatus','<span class="spin"></span>Saving…');
-      await api('/library/from-url', { url, role:addRole, name });
-    } else {
-      const fl = [...$('imgFile').files];
-      for (const [k, f] of fl.entries()) {
-        setStatus('libStatus', `<span class="spin"></span>Saving ${k+1}/${fl.length}…`);
-        const img = await loadImg(f);
-        await api('/library/upload', { role:addRole, name: name || f.name.replace(/\.[^.]+$/,''), full: resizeTo(img, 1280, 0.88), thumb: resizeTo(img, 320, 0.72) });
-      }
-    }
-    $('addForm').classList.add('hidden'); $('addName').value=''; $('addUrl').value=''; $('imgFile').value='';
-    setStatus('libStatus','✅ Saved to your library','ok');
+    await api('/library/from-url', { url, role:addRole, name:$('addName').value.trim() });
+    $('addUrl').value = ''; $('addUrlWrap').classList.add('hidden');
+    setStatus('libStatus', `✅ Saved to your library (tagged ${addRole})`, 'ok');
     await loadLibrary();
-  } catch (e) { setStatus('libStatus', e.message, 'err'); }
+  } catch (e) { setStatus('libStatus', esc(e.message), 'err'); alert('Did not save: ' + e.message); }
   $('addGo').disabled = false;
 };
 
@@ -705,7 +719,9 @@ $('clearHist').onclick = () => { if (confirm('Clear your results list on this ph
 
 // ================= boot =================
 $('scUrl').textContent = location.origin + '/recreate.html?url=';
-buildTpl(); buildRes(); buildRoleFilter(); buildAspectChips(); renderHistory(); updateCost();
+buildTpl(); buildRes(); buildRoleFilter(); buildAspectChips(); buildAddRole(); renderHistory(); updateCost();
+loadLibrary();                                   // your saved images show up as soon as the app opens
+$('pass').addEventListener('change', loadLibrary);
 api('/config').then((c) => {
   const miss = [!c.wavespeed && 'WAVESPEED_API_KEY', !c.gemini && 'GEMINI_API_KEY'].filter(Boolean);
   if (miss.length) $('cfgNote').innerHTML = `<span class="err">missing ${miss.join(', ')}</span>`;
