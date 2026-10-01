@@ -130,7 +130,36 @@ async function getEncoderArgs() {
   return encoderArgs;
 }
 
+// Some ffmpeg installs (Railway's nix ffmpeg) ship without ffprobe. Remember if it's missing and
+// read the same info from ffmpeg's own stream report instead.
+let ffprobeMissing = false;
 async function probe(path) {
+  if (!ffprobeMissing) {
+    try { return await probeWithFfprobe(path); }
+    catch (e) {
+      if (!/not found|ENOENT|failed to start/i.test(e.message)) throw e;
+      ffprobeMissing = true;
+      console.warn('[recreate] ffprobe not available, reading video info with ffmpeg instead');
+    }
+  }
+  return probeWithFfmpeg(path);
+}
+
+async function probeWithFfmpeg(path) {
+  // Decoding one frame to the null muxer exits 0 and prints the full input report on stderr.
+  const { err } = await run(FFMPEG, ['-hide_banner', '-i', path, '-map', '0:v:0', '-frames:v', '1', '-f', 'null', '-'], { timeoutMs: 60000 });
+  const d = err.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  const dur = d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0;
+  const vline = (err.match(/Stream #\d+:\d+[^\n]*?: Video: [^\n]*/) || [''])[0];
+  const vcodec = (vline.match(/Video: (\w+)/) || [])[1] || '';
+  const size = vline.match(/, (\d{2,5})x(\d{2,5})[ ,]/);
+  let w = size ? Number(size[1]) : 0, h = size ? Number(size[2]) : 0;
+  const rot = Number((err.match(/rotation of (-?\d+(?:\.\d+)?) degrees/) || err.match(/rotate\s*:\s*(-?\d+)/) || [])[1] || 0);
+  if (Math.abs(Math.round(rot)) % 180 === 90) [w, h] = [h, w]; // ffmpeg auto-rotates
+  return { w, h, vcodec, dur, hasAudio: /Stream #\d+:\d+[^\n]*?: Audio:/.test(err) };
+}
+
+async function probeWithFfprobe(path) {
   const { out } = await run(FFPROBE, ['-v', 'error', '-show_entries',
     'stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:format=duration',
     '-of', 'json', path], { timeoutMs: 30000 });
