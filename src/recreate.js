@@ -16,7 +16,7 @@
 
 import express from 'express';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, rm, stat, writeFile, chmod } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
@@ -25,11 +25,11 @@ import { join, extname } from 'node:path';
 import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
 import { config } from './config.js';
 import { db } from './db.js';
-import { run, wavespeedRun } from './reels.js';
+import { wavespeedRun } from './reels.js';
+import { run, FFMPEG, getYtDlp, ytFfmpegArgs } from './bin.js';
 
 // ---- knobs ----
 const WORK_ROOT = process.env.RECREATE_WORK_DIR || join(tmpdir(), 'recreate-jobs');
-const FFMPEG = process.env.FFMPEG_BIN || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_BIN || 'ffprobe';
 const WAN_MODEL = process.env.RECREATE_VIDEO_MODEL || 'alibaba/wan-3.0-prime/reference-to-video';
 const VISION_MODEL = process.env.RECREATE_VISION_MODEL || 'gemini-2.5-flash';
@@ -80,30 +80,6 @@ const fileUrl = (req, token) => (token ? `${publicBase(req)}/rf/${token}` : null
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-// ---- yt-dlp: use the newest standalone build on Linux (sites like Instagram/TikTok break
-// older versions constantly), refreshed daily; fall back to the system yt-dlp. ----
-let ytBin = null, ytBinAt = 0;
-async function getYtDlp() {
-  if (process.env.YT_DLP_BIN) return process.env.YT_DLP_BIN;
-  if (ytBin && Date.now() - ytBinAt < 24 * 3600 * 1000) return ytBin;
-  if (process.platform === 'linux') {
-    const p = join(tmpdir(), 'yt-dlp-latest');
-    try {
-      const res = await fetch('https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await pipeline(Readable.fromWeb(res.body), createWriteStream(p));
-      await chmod(p, 0o755);
-      const { out } = await run(p, ['--version'], { timeoutMs: 30000 });
-      console.log(`[recreate] using fresh yt-dlp ${out.trim()}`);
-      ytBin = p; ytBinAt = Date.now();
-      return p;
-    } catch (e) {
-      console.warn(`[recreate] fresh yt-dlp unavailable (${e.message}), using system yt-dlp`);
-    }
-  }
-  ytBin = 'yt-dlp'; ytBinAt = Date.now();
-  return ytBin;
-}
 
 // Instagram/private posts: paste the contents of a cookies.txt into YT_DLP_COOKIES_TXT on Railway.
 let cookiesPath = null;
@@ -201,6 +177,7 @@ async function downloadWithYtDlp(job, url) {
     '-f', 'bv*[format_id!*=download]+ba/b[format_id!*=download]/bv*+ba/b',
     '-S', 'vcodec:h264,res:1080,ext:mp4:m4a',
     '--merge-output-format', 'mp4',
+    ...ytFfmpegArgs(),
     '-o', join(job.dir, 'src.%(ext)s'),
   ];
   const cookies = await getCookiesPath();

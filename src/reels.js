@@ -15,18 +15,16 @@
 
 import express from 'express';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { createReadStream, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { config } from './config.js';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { run, FFMPEG, getYtDlp, ytFfmpegArgs } from './bin.js';
 
 // ---- knobs (all overridable via env; sensible defaults so it runs out of the box) ----
 const WORK_ROOT   = process.env.REELS_WORK_DIR   || join(tmpdir(), 'reels-jobs');
-const YT_DLP      = process.env.YT_DLP_BIN       || 'yt-dlp';
-const FFMPEG      = process.env.FFMPEG_BIN       || 'ffmpeg';
 const IMAGE_MODEL = process.env.REELS_IMAGE_MODEL || 'google/nano-banana-pro/edit';
 const VIDEO_MODEL = process.env.REELS_VIDEO_MODEL || 'kwaivgi/kling-v3.0-std/motion-control';
 const VISION_MODEL = process.env.REELS_VISION_MODEL || 'gemini-2.5-flash';
@@ -82,23 +80,6 @@ function publicBase(req) {
   return process.env.PUBLIC_BASE_URL || `https://${req.get('host')}`;
 }
 
-// ---- shell helper (also used by the Recreate tool) ----
-export function run(cmd, args, { timeoutMs = 180000 } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { windowsHide: true });
-    let out = '', err = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${cmd} timed out`)); }, timeoutMs);
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (err += d));
-    child.on('error', (e) => { clearTimeout(timer); reject(new Error(`${cmd} not found or failed to start: ${e.message}`)); });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve({ out, err });
-      else reject(new Error(`${cmd} exited ${code}: ${err.slice(-500) || out.slice(-500)}`));
-    });
-  });
-}
-
 // ---- 1. download ----
 async function downloadReel(job, url) {
   job.status = 'downloading';
@@ -107,13 +88,14 @@ async function downloadReel(job, url) {
   const args = [
     '--no-playlist', '--no-warnings',
     '-S', 'ext:mp4:m4a', '--merge-output-format', 'mp4',
+    ...ytFfmpegArgs(),
     '-o', outTpl,
   ];
   if (process.env.YT_DLP_COOKIES && existsSync(process.env.YT_DLP_COOKIES)) {
     args.push('--cookies', process.env.YT_DLP_COOKIES); // for private/age-gated reels
   }
   args.push(url);
-  await run(YT_DLP, args, { timeoutMs: 120000 });
+  await run(await getYtDlp(), args, { timeoutMs: 120000 });
   const found = (await readdir(job.dir)).find((f) => f.startsWith('reel.') && /\.(mp4|mov|mkv|webm)$/i.test(f));
   if (!found) throw new Error('download produced no video file');
   job.videoPath = join(job.dir, found);
