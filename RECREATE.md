@@ -43,6 +43,11 @@ PUBLIC_BASE_URL=https://<your-app>.up.railway.app   # only if WaveSpeed can't fe
 ```
 yt-dlp updates itself to the newest release on each Railway start (sites break old versions).
 
+Downloaders are tried in order: **yt-dlp**, then **TikWM** (TikTok links only, no setup needed;
+it gets past most "sensitive / log in for access" posts and returns the no-watermark HD file),
+then **cobalt** (only if you set it up). Any download in H.265/VP9/AV1 is auto-converted to
+H.264 so it previews on every phone.
+
 ## Costs and limits
 - Wan 3.0 Prime: $0.075/s (480p), $0.15/s (720p), $0.30/s (1080p) of output.
 - Reference video: 1 to 15 s, max 100 MB (the app enforces this). Clip + output: 30 s max.

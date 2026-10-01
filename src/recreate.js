@@ -132,20 +132,31 @@ async function getEncoderArgs() {
 
 async function probe(path) {
   const { out } = await run(FFPROBE, ['-v', 'error', '-show_entries',
-    'stream=codec_type,width,height:stream_tags=rotate:stream_side_data=rotation:format=duration',
+    'stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:format=duration',
     '-of', 'json', path], { timeoutMs: 30000 });
   const j = JSON.parse(out || '{}');
   const v = (j.streams || []).find((s) => s.codec_type === 'video') || {};
+  const vcodec = v.codec_name || '';
   let rot = Number(v.tags?.rotate || 0);
   for (const sd of v.side_data_list || []) if (sd.rotation != null) rot = Number(sd.rotation);
   let w = v.width || 0, h = v.height || 0;
   if (Math.abs(rot) % 180 === 90) [w, h] = [h, w]; // ffmpeg auto-rotates, so use displayed size
-  return { w, h, dur: Number(j.format?.duration || 0), hasAudio: (j.streams || []).some((s) => s.codec_type === 'audio') };
+  return { w, h, vcodec, dur: Number(j.format?.duration || 0), hasAudio: (j.streams || []).some((s) => s.codec_type === 'audio') };
 }
 
 async function finishSource(job, path) {
-  const info = await probe(path);
+  let info = await probe(path);
   if (!info.w || !info.h) throw new Error('could not read the video (no video stream)');
+  // H.265/VP9/AV1 won't preview in many phone browsers; convert once to H.264 so it plays
+  // everywhere (and WaveSpeed gets the most compatible input even if you skip editing).
+  if (info.vcodec && info.vcodec !== 'h264') {
+    logLine(job, `converting ${info.vcodec} to H.264 for playback…`);
+    const out = join(job.dir, 'src_h264.mp4');
+    const enc = await getEncoderArgs();
+    await run(FFMPEG, ['-y', '-i', path, ...enc, '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out], { timeoutMs: 300000 });
+    path = out;
+    info = await probe(path);
+  }
   job.src = { path, token: registerFile(path, job.id), ...info };
   job.edit = null;
   job.status = 'ready';
@@ -172,6 +183,28 @@ async function downloadWithYtDlp(job, url) {
   return join(job.dir, found);
 }
 
+// TikTok fallback: TikWM returns the no-watermark file and usually works for posts TikTok marks
+// "sensitive" / "log in for access" (which yt-dlp can't fetch without cookies).
+const isTikTok = (u) => /(^|[./])tiktok\.com\//i.test(u);
+async function downloadWithTikwm(job, url) {
+  const r = await fetch('https://www.tikwm.com/api/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0' },
+    body: new URLSearchParams({ url, hd: '1' }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (j.code !== 0 || !j.data) throw new Error(`TikWM: ${j.msg || `HTTP ${r.status}`}`);
+  if (!j.data.hdplay && !j.data.play && j.data.images?.length) throw new Error('this TikTok is a photo slideshow, not a video');
+  const pick = j.data.hdplay || j.data.play;            // never wmplay (watermarked)
+  if (!pick) throw new Error('TikWM returned no video');
+  const link = /^https?:\/\//.test(pick) ? pick : `https://www.tikwm.com${pick}`;
+  const res = await fetch(link, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+  if (!res.ok) throw new Error(`TikWM file HTTP ${res.status}`);
+  const path = join(job.dir, 'src.mp4');
+  await pipeline(Readable.fromWeb(res.body), createWriteStream(path));
+  return path;
+}
+
 // Optional fallback: any cobalt-compatible API (set COBALT_API_URL, optional COBALT_API_KEY).
 async function downloadWithCobalt(job, url) {
   const api = process.env.COBALT_API_URL;
@@ -196,14 +229,27 @@ async function processDownload(job, url) {
     await mkdir(job.dir, { recursive: true });
     job.status = 'downloading';
     logLine(job, 'downloading…');
-    let path;
-    try {
-      path = await downloadWithYtDlp(job, url);
-    } catch (e) {
-      logLine(job, `yt-dlp failed: ${e.message.slice(0, 200)}`);
-      if (!process.env.COBALT_API_URL) throw e;
-      logLine(job, 'trying fallback downloader…');
-      path = await downloadWithCobalt(job, url);
+    // Try each downloader in turn: yt-dlp, then TikWM (TikTok only), then cobalt (if set up).
+    const attempts = [['yt-dlp', downloadWithYtDlp]];
+    if (isTikTok(url)) attempts.push(['TikWM', downloadWithTikwm]);
+    if (process.env.COBALT_API_URL) attempts.push(['cobalt', downloadWithCobalt]);
+    let path = null;
+    const errors = [];
+    for (const [name, fn] of attempts) {
+      try {
+        if (errors.length) logLine(job, `trying ${name}…`);
+        path = await fn(job, url);
+        break;
+      } catch (e) {
+        errors.push(`${name}: ${e.message.slice(0, 160)}`);
+        logLine(job, `${name} failed: ${e.message.slice(0, 200)}`);
+      }
+    }
+    if (!path) {
+      const loginWall = errors.some((m) => /log ?in|comfortable|age|private|cookies/i.test(m));
+      throw new Error(loginWall
+        ? 'This post is login-walled (age-restricted or private) and every downloader was blocked. Save the video to your phone and use Upload instead.'
+        : errors.join(' | '));
     }
     await finishSource(job, path);
   } catch (e) {
