@@ -12,6 +12,7 @@ import { applyEmojiPolicyStateful, splitIntoMessages } from './text.js';
 import { dynamicPrice } from './loop.js';
 import { bus } from './bus.js';
 import { mountReels } from './reels.js';
+import { mountRecreate } from './recreate.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -30,6 +31,8 @@ app.use('/api', (req, res, next) => {
 
 // --- Reels tool (isolated add-on): /api/reels/* + public /r/:token file serving ---
 mountReels(app);
+// --- Recreate tool (isolated add-on): /api/recreate/* + public /rf/:token file serving ---
+mountRecreate(app);
 
 // --- Fanvue OAuth: connect button -> Fanvue -> callback ---
 app.get('/api/oauth/login', (req, res) => {

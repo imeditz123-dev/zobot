@@ -82,8 +82,8 @@ function publicBase(req) {
   return process.env.PUBLIC_BASE_URL || `https://${req.get('host')}`;
 }
 
-// ---- shell helper ----
-function run(cmd, args, { timeoutMs = 180000 } = {}) {
+// ---- shell helper (also used by the Recreate tool) ----
+export function run(cmd, args, { timeoutMs = 180000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { windowsHide: true });
     let out = '', err = '';
@@ -230,8 +230,8 @@ async function processJob(job, url) {
   }
 }
 
-// ---- WaveSpeed: submit + poll, defensive across response shapes ----
-async function wavespeedRun(modelPath, input, { pollMs = 2500, timeoutMs = 360000 } = {}) {
+// ---- WaveSpeed: submit + poll, defensive across response shapes (also used by Recreate) ----
+export async function wavespeedRun(modelPath, input, { pollMs = 2500, timeoutMs = 360000 } = {}) {
   const key = wavespeedKey();
   if (!key) throw new Error('WAVESPEED_API_KEY is not set');
   const submit = await fetch(`https://api.wavespeed.ai/api/v3/${modelPath}`, {
