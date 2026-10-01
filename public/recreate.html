@@ -155,7 +155,7 @@
   <div class="chips" id="roleFilter"></div>
   <div class="grid" id="grid"></div>
   <div class="picked" id="picked"></div>
-  <label>New uploads get tagged as</label>
+  <label>New uploads show… <small>(tap all that apply, e.g. Face + Outfit)</small></label>
   <div class="chips" id="addRole"></div>
   <input type="text" id="addName" placeholder="Name (optional), e.g. Zoe" style="margin-top:8px" />
   <div class="row" style="margin-top:10px">
@@ -240,7 +240,10 @@ const TEMPLATES = [
   ['faceswap','Face swap'], ['fullswap','Full body swap'], ['swap_newoutfit','Swap + new outfit'],
   ['recreate','Recreate scene'], ['custom','Custom'],
 ];
-const ROLES = ['face','body','outfit','other'];
+// One image can show several things, so images carry a SET of tags.
+const TAGS = ['face','upper','body','outfit','other'];
+const TAG_LABEL = { face:'Face', upper:'Upper body', body:'Full body', outfit:'Outfit', other:'Other' };
+const tagText = (tags) => (tags || ['other']).map((t) => TAG_LABEL[t] || t).join(' + ');
 
 // ---------- password (stored once; can arrive via ?pass= from the Shortcut) ----------
 if (qs.get('pass')) { store.set('recreate_pass', qs.get('pass')); }
@@ -482,7 +485,7 @@ $('applyBtn').onclick = async () => {
 
 // ================= 3. LIBRARY =================
 function buildRoleFilter() {
-  $('roleFilter').innerHTML = ['all',...ROLES].map((r) => `<button class="chip${r===roleFilter?' on':''}" data-r="${r}">${r[0].toUpperCase()+r.slice(1)}</button>`).join('');
+  $('roleFilter').innerHTML = ['all',...TAGS].map((r) => `<button class="chip${r===roleFilter?' on':''}" data-r="${r}">${r === 'all' ? 'All' : TAG_LABEL[r]}</button>`).join('');
   $('roleFilter').querySelectorAll('.chip').forEach((b) => b.onclick = () => { roleFilter = b.dataset.r; buildRoleFilter(); renderGrid(); });
 }
 async function loadLibrary() {
@@ -495,14 +498,14 @@ async function loadLibrary() {
   renderGrid();
 }
 function renderGrid() {
-  const items = library.filter((i) => roleFilter === 'all' || i.role === roleFilter);
+  const items = library.filter((i) => roleFilter === 'all' || (i.tags || []).includes(roleFilter));
   $('grid').innerHTML = items.map((i) => {
     const n = selected.indexOf(i.file);
     return `<div class="tile${n>=0?' sel':''}" data-f="${i.file}">
       <img src="${i.thumb}" loading="lazy" alt="">
       ${n>=0 ? `<div class="num">${n+1}</div>` : ''}
       <button class="edit" data-e="${i.file}">⋯</button>
-      <div class="role">${i.role}${i.name && i.name !== 'ref' ? ' · ' + i.name : ''}</div></div>`;
+      <div class="role">${esc(tagText(i.tags))}${i.name && i.name !== 'ref' ? ' · ' + esc(i.name) : ''}</div></div>`;
   }).join('');
   $('grid').querySelectorAll('.tile').forEach((t) => t.onclick = (e) => {
     if (e.target.dataset.e) return tileMenu(e.target.dataset.e);
@@ -510,15 +513,18 @@ function renderGrid() {
     if (k >= 0) selected.splice(k, 1); else if (selected.length < 10) selected.push(f);
     store.set('recreate_sel', JSON.stringify(selected)); renderGrid(); updateCost();
   });
-  const picks = selected.map((f, k) => { const i = library.find((x) => x.file === f); return `Image ${k+1} = ${i ? i.role + (i.name && i.name!=='ref' ? ' (' + i.name + ')' : '') : '?'}`; });
+  const picks = selected.map((f, k) => { const i = library.find((x) => x.file === f); return `Image ${k+1} = ${i ? tagText(i.tags) + (i.name && i.name!=='ref' ? ' (' + i.name + ')' : '') : '?'}`; });
   $('picked').textContent = picks.length ? picks.join(' · ') : 'Nothing picked yet. Tip: pick the face shot first.';
 }
 async function tileMenu(file) {
   const i = library.find((x) => x.file === file); if (!i) return;
-  const choice = prompt(`"${i.name}" (${i.role})\nType: 1 rename, 2 change type, 3 delete`, '');
+  const choice = prompt(`"${i.name}" (${tagText(i.tags)})\nType: 1 rename, 2 change tags, 3 delete`, '');
   try {
     if (choice === '1') { const name = prompt('New name', i.name); if (name != null) await api('/library/update', { file, name }); }
-    else if (choice === '2') { const role = prompt('Type: face, body, outfit, or other', i.role); if (role) await api('/library/update', { file, role: role.trim().toLowerCase() }); }
+    else if (choice === '2') {
+      const t = prompt('What does this image show? Type any combo, e.g.\n"face, upper body"  or  "face, outfit"  or  "full body"\n(options: face, upper body, full body, outfit, other)', tagText(i.tags).replace(/ \+ /g, ', ').toLowerCase());
+      if (t) await api('/library/update', { file, tags: t });
+    }
     else if (choice === '3') { if (confirm('Delete this image from your library?')) await api('/library/delete', { file }); }
     else return;
     selected = selected.filter((f) => f !== file); store.set('recreate_sel', JSON.stringify(selected));
@@ -526,10 +532,16 @@ async function tileMenu(file) {
   } catch (e) { setStatus('libStatus', e.message, 'err'); }
 }
 
-let addRole = store.get('recreate_addrole', 'face');
+// Multi-select: tap every tag that applies to the photos you're about to upload.
+let addTags = (() => { try { const t = JSON.parse(store.get('recreate_addtags', '["face"]')); return Array.isArray(t) && t.length ? t : ['face']; } catch { return ['face']; } })();
 function buildAddRole() {
-  $('addRole').innerHTML = ROLES.map((r) => `<button class="chip${r===addRole?' on':''}" data-r="${r}">${r}</button>`).join('');
-  $('addRole').querySelectorAll('.chip').forEach((b) => b.onclick = () => { addRole = b.dataset.r; store.set('recreate_addrole', addRole); buildAddRole(); });
+  $('addRole').innerHTML = TAGS.map((r) => `<button class="chip${addTags.includes(r)?' on':''}" data-r="${r}">${TAG_LABEL[r]}</button>`).join('');
+  $('addRole').querySelectorAll('.chip').forEach((b) => b.onclick = () => {
+    const t = b.dataset.r;
+    if (addTags.includes(t)) { if (addTags.length > 1) addTags = addTags.filter((x) => x !== t); }   // keep at least one
+    else addTags = TAGS.filter((x) => x === t || addTags.includes(x));
+    store.set('recreate_addtags', JSON.stringify(addTags)); buildAddRole();
+  });
 }
 $('addImgBtn').onclick = () => $('imgFile').click();
 $('addUrlBtn').onclick = () => { $('addUrlWrap').classList.toggle('hidden'); if (!$('addUrlWrap').classList.contains('hidden')) $('addUrl').focus(); };
@@ -553,10 +565,10 @@ async function saveImages(fl) {
   const name = $('addName').value.trim();
   let ok = 0; const fails = [];
   for (const [k, f] of fl.entries()) {
-    setStatus('libStatus', `<span class="spin"></span>Saving ${k+1} of ${fl.length} as <b>${addRole}</b>…`);
+    setStatus('libStatus', `<span class="spin"></span>Saving ${k+1} of ${fl.length} as <b>${tagText(addTags)}</b>…`);
     try {
       const img = await loadImg(f);
-      await api('/library/upload', { role:addRole, name: name || f.name.replace(/\.[^.]+$/,''), full: resizeTo(img, 1280, 0.88), thumb: resizeTo(img, 320, 0.72) });
+      await api('/library/upload', { tags:addTags, name: name || f.name.replace(/\.[^.]+$/,''), full: resizeTo(img, 1280, 0.88), thumb: resizeTo(img, 320, 0.72) });
       ok++;
     } catch (e) { fails.push(`${f.name || 'image ' + (k+1)}: ${e.message}`); }
   }
@@ -566,7 +578,7 @@ async function saveImages(fl) {
     setStatus('libStatus', `Saved ${ok} of ${fl.length}. Failed: ${esc(fails.join('; '))}`, 'err');
     alert(`${fails.length} image(s) did not save:\n\n${fails.join('\n')}`);
   } else {
-    setStatus('libStatus', `✅ Saved ${ok} image${ok===1?'':'s'} to your library (tagged ${addRole})`, 'ok');
+    setStatus('libStatus', `✅ Saved ${ok} image${ok===1?'':'s'} to your library (tagged ${tagText(addTags)})`, 'ok');
   }
 }
 
@@ -576,9 +588,9 @@ $('addGo').onclick = async () => {
   $('addGo').disabled = true;
   setStatus('libStatus','<span class="spin"></span>Saving…');
   try {
-    await api('/library/from-url', { url, role:addRole, name:$('addName').value.trim() });
+    await api('/library/from-url', { url, tags:addTags, name:$('addName').value.trim() });
     $('addUrl').value = ''; $('addUrlWrap').classList.add('hidden');
-    setStatus('libStatus', `✅ Saved to your library (tagged ${addRole})`, 'ok');
+    setStatus('libStatus', `✅ Saved to your library (tagged ${tagText(addTags)})`, 'ok');
     await loadLibrary();
   } catch (e) { setStatus('libStatus', esc(e.message), 'err'); alert('Did not save: ' + e.message); }
   $('addGo').disabled = false;
@@ -595,7 +607,7 @@ $('extra').value = store.get('recreate_extra');
 $('extra').oninput = () => store.set('recreate_extra', $('extra').value);
 
 $('autoBtn').onclick = async () => {
-  const refs = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean).map((i) => ({ url:i.url, role:i.role, name:i.name }));
+  const refs = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean).map((i) => ({ url:i.url, role:tagText(i.tags).toLowerCase(), name:i.name }));
   if (!refs.length) return setStatus('promptStatus','Pick at least one image in step 3 first.','warn');
   if (tpl === 'custom' && !$('extra').value.trim()) return setStatus('promptStatus','For Custom, describe what you want in Extra direction.','warn');
   $('autoBtn').disabled = true;

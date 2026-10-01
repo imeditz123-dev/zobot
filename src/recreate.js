@@ -77,6 +77,7 @@ function publicBase(req) {
   return `${proto}://${req.get('host')}`;
 }
 const fileUrl = (req, token) => (token ? `${publicBase(req)}/rf/${token}` : null);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -192,23 +193,58 @@ async function downloadWithYtDlp(job, url) {
 // TikTok fallback: TikWM returns the no-watermark file and usually works for posts TikTok marks
 // "sensitive" / "log in for access" (which yt-dlp can't fetch without cookies).
 const isTikTok = (u) => /(^|[./])tiktok\.com\//i.test(u);
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+
+// Ask TikWM about the post. Retries (rate limits / hiccups) and alternates its two endpoints.
+async function tikwmInfo(url) {
+  let last = 'no response';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await sleep(1500 * attempt);
+    try {
+      const r = attempt % 2 === 0
+        ? await fetch('https://www.tikwm.com/api/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+          body: new URLSearchParams({ url, hd: '1' }),
+        })
+        : await fetch(`https://tikwm.com/api/?hd=1&url=${encodeURIComponent(url)}`, { headers: { 'User-Agent': UA } });
+      const j = await r.json().catch(() => null);
+      if (j?.code === 0 && j.data) return j.data;
+      last = j?.msg || `HTTP ${r.status}`;
+    } catch (e) { last = e.message; }
+  }
+  throw new Error(last);
+}
+
 async function downloadWithTikwm(job, url) {
-  const r = await fetch('https://www.tikwm.com/api/', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0' },
-    body: new URLSearchParams({ url, hd: '1' }),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (j.code !== 0 || !j.data) throw new Error(`TikWM: ${j.msg || `HTTP ${r.status}`}`);
-  if (!j.data.hdplay && !j.data.play && j.data.images?.length) throw new Error('this TikTok is a photo slideshow, not a video');
-  const pick = j.data.hdplay || j.data.play;            // never wmplay (watermarked)
-  if (!pick) throw new Error('TikWM returned no video');
-  const link = /^https?:\/\//.test(pick) ? pick : `https://www.tikwm.com${pick}`;
-  const res = await fetch(link, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-  if (!res.ok) throw new Error(`TikWM file HTTP ${res.status}`);
+  const d = await tikwmInfo(url);
+  if (!d.hdplay && !d.play && d.images?.length) throw new Error('this TikTok is a photo slideshow, not a video');
+  const abs = (u) => (!u ? null : /^https?:\/\//.test(u) ? u : `https://www.tikwm.com${u}`);
+  // Direct TikTok CDN links can be tied to the requesting server, so also try TikWM's own hosted
+  // copies. Never the "wmplay" (watermarked) version.
+  const sources = [
+    abs(d.hdplay),
+    d.id && `https://www.tikwm.com/video/media/hdplay/${d.id}.mp4`,
+    abs(d.play),
+    d.id && `https://www.tikwm.com/video/media/play/${d.id}.mp4`,
+  ].filter((u, i, a) => u && a.indexOf(u) === i);
+  if (!sources.length) throw new Error('TikWM returned no video');
+
   const path = join(job.dir, 'src.mp4');
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(path));
-  return path;
+  const fails = [];
+  for (const link of sources) {
+    try {
+      const res = await fetch(link, { headers: { 'User-Agent': UA, Referer: 'https://www.tikwm.com/' } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(path));
+      if ((await stat(path)).size < 20000) throw new Error('file too small (not a video)');
+      return path;
+    } catch (e) {
+      fails.push(`${new URL(link).hostname}: ${e.message}`);
+      logLine(job, `TikWM source failed (${fails.at(-1)}), trying next…`);
+    }
+  }
+  throw new Error(`every TikWM file source failed (${fails.join('; ')})`);
 }
 
 // Optional fallback: any cobalt-compatible API (set COBALT_API_URL, optional COBALT_API_KEY).
@@ -252,10 +288,11 @@ async function processDownload(job, url) {
       }
     }
     if (!path) {
-      const loginWall = errors.some((m) => /log ?in|comfortable|age|private|cookies/i.test(m));
-      throw new Error(loginWall
-        ? 'This post is login-walled (age-restricted or private) and every downloader was blocked. Save the video to your phone and use Upload instead.'
-        : errors.join(' | '));
+      // Show every downloader's REAL reason (yt-dlp always says "log in" on age-restricted
+      // posts, which used to hide why the fallback failed).
+      const tidy = (m) => m.replace(/^yt-dlp: .*?(log ?in|comfortable|age|private)[^|]*/i, 'yt-dlp: post needs a logged-in account (age-restricted)');
+      throw new Error(`Couldn't download it. ${errors.map(tidy).join(' | ')}. `
+        + 'Tip: try again in a minute, or save the video to your phone and use Upload.');
     }
     await finishSource(job, path);
   } catch (e) {
@@ -312,13 +349,25 @@ async function ensureBucket() {
   }
   bucketReady = true;
 }
-const ROLES = ['face', 'body', 'outfit', 'other'];
+// One image can show several things (face + upper body, face + outfit, ...), so each image has a
+// SET of tags. "upper" = upper body, "body" = full body.
+const TAGS = ['face', 'upper', 'body', 'outfit', 'other'];
+function normTags(input) {
+  const raw = Array.isArray(input) ? input.join(' ') : String(input || '');
+  const s = raw.toLowerCase()
+    .replace(/upper[\s_-]*body/g, 'upper').replace(/full[\s_-]*body/g, 'body')
+    .replace(/clothes|clothing|outfits?/g, 'outfit');
+  const set = new Set(s.split(/[\s,+/&-]+/).filter((t) => TAGS.includes(t)));
+  const out = TAGS.filter((t) => set.has(t));
+  return out.length ? out : ['other'];
+}
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'ref';
-// file name encodes role + name so we need no extra DB table: <role>__<id>__<name>.jpg
+// file name encodes tags + name so we need no extra DB table: <tag-tag>__<id>__<name>.jpg
 function parseName(file) {
-  const m = file.match(/^([a-z]+)__([a-z0-9]+)__(.*)\.jpg$/);
+  const m = file.match(/^([a-z-]+)__([a-z0-9]+)__(.*)\.jpg$/);
   if (!m) return null;
-  return { role: m[1], id: m[2], name: m[3].replace(/-/g, ' '), file };
+  const tags = m[1].split('-').filter((t) => TAGS.includes(t));
+  return { tags: tags.length ? tags : ['other'], id: m[2], name: m[3].replace(/-/g, ' '), file };
 }
 function publicUrl(path) {
   return db.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
@@ -331,10 +380,10 @@ async function listLibrary() {
     ...r, url: publicUrl(`full/${r.file}`), thumb: publicUrl(`thumb/${r.file}`),
   }));
 }
-async function saveToLibrary({ role, name, full, thumb }) {
+async function saveToLibrary({ tags, name, full, thumb }) {
   await ensureBucket();
   const id = randomBytes(5).toString('hex');
-  const file = `${ROLES.includes(role) ? role : 'other'}__${id}__${slug(name)}.jpg`;
+  const file = `${normTags(tags).join('-')}__${id}__${slug(name)}.jpg`;
   const opts = { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false };
   let e1 = (await db.storage.from(BUCKET).upload(`full/${file}`, full, opts)).error;
   if (e1) throw e1;
@@ -365,7 +414,9 @@ exact order listed below) and "Video 1" (the source clip). Use those exact names
 
 Write ONE prompt of 90 to 170 words, flowing prose, no lists, no headings.
 Cover, in this order:
-1. Subject: who appears and which Image supplies what (face, body, outfit). Describe the reference
+1. Subject: who appears and which Image supplies what (face, upper body, full body, outfit). One image
+   may show several of these (e.g. face + outfit, or face + upper body); use it as the source for each
+   thing it shows, and say so (e.g. "her face and outfit from Image 1"). Describe the reference
    identity precisely from the images so it locks: face shape, eye colour, eyebrows, nose, lips,
    skin tone, hair colour/length/style, body type, any distinctive features.
 2. Action: reproduce Video 1's exact motion, choreography, gestures, timing, head turns and facial
@@ -563,7 +614,7 @@ export function mountRecreate(app) {
     const full = dec(req.body?.full), thumb = dec(req.body?.thumb);
     if (!full || !thumb) return res.status(400).json({ error: 'send full + thumb as base64 image data URLs' });
     try {
-      const saved = await saveToLibrary({ role: req.body?.role, name: req.body?.name, full, thumb });
+      const saved = await saveToLibrary({ tags: req.body?.tags ?? req.body?.role, name: req.body?.name, full, thumb });
       console.log(`[recreate] library: saved ${saved.file} (${Math.round(full.length / 1024)} KB)`);
       res.json(saved);
     } catch (e) {
@@ -583,7 +634,7 @@ export function mountRecreate(app) {
       if (!up.ok) throw new Error(`could not fetch image (HTTP ${up.status})`);
       await pipeline(Readable.fromWeb(up.body), createWriteStream(tmp));
       const { full, thumb } = await imageToJpegs(tmp);
-      res.json(await saveToLibrary({ role: req.body?.role, name: req.body?.name, full, thumb }));
+      res.json(await saveToLibrary({ tags: req.body?.tags ?? req.body?.role, name: req.body?.name, full, thumb }));
     } catch (e) {
       res.status(500).json({ error: e.message.slice(0, 300) });
     } finally {
@@ -594,8 +645,8 @@ export function mountRecreate(app) {
   r.post('/library/update', async (req, res) => {
     const old = parseName(String(req.body?.file || ''));
     if (!old) return res.status(400).json({ error: 'bad file' });
-    const role = ROLES.includes(req.body?.role) ? req.body.role : old.role;
-    const file = `${role}__${old.id}__${slug(req.body?.name ?? old.name)}.jpg`;
+    const newTags = req.body?.tags != null || req.body?.role != null ? normTags(req.body?.tags ?? req.body?.role) : old.tags;
+    const file = `${newTags.join('-')}__${old.id}__${slug(req.body?.name ?? old.name)}.jpg`;
     if (file === old.file) return res.json({ file });
     try {
       for (const dir of ['full', 'thumb']) {
