@@ -21,6 +21,30 @@ Open it on your phone: `https://<your-app>.up.railway.app/recreate.html`
 5. **Generate:** resolution, output aspect, length (clip + output must be 30 s or less),
    audio, optional seed. Live cost estimate. Results save to a list on your phone.
 
+## Image mode (Recreate an image)
+The app opens on a landing screen: **Recreate a video** or **Recreate an image**
+(`/recreate.html?mode=image` jumps straight to image mode; Shortcut links with `?url=` go straight to video).
+1. **Reference photo:** upload, or paste a direct image link. It becomes **Image 1** (kept on
+   Railway temp storage for 6 h, never Supabase).
+2. **Your model:** same library; your picks become Image 2, 3, ...
+3. **Prompt:** same instant simple prompt (face swap / full body swap / recreate, outfit and
+   background choices). **AI version** uses free Gemini to look at the photo.
+4. **Generate (paid, WaveSpeed):** Nano Banana Pro edit ($0.14 at 1k/2k, $0.24 at 4k),
+   GPT Image 2 edit ($0.02 to $0.73 by quality and size, plus $0.012 per extra input image),
+   or Wan 2.7 Image Edit ($0.03, keeps the photo's shape).
+
+## Metadata removal (automatic, free)
+Every finished video and image is downloaded once by the app, stripped of all metadata, verified,
+and only then shown (`src/clean.js`, runs on Railway with ffmpeg, no API calls, no rate limits):
+- JPEG/PNG: Exif, XMP, C2PA / Content Credentials (JUMBF, caBX), IPTC, text chunks, comments,
+  timestamps are cut out losslessly (pixels are bit-for-bit identical; colour profile kept).
+- MP4: title/comment/encoder/creation-time tags, C2PA `uuid` boxes and the encoder settings
+  string are removed; video is copied untouched, audio re-encoded to AAC 192k.
+- Then the file is re-scanned (block by block plus a search for AI / C2PA / tool names). Each
+  result shows "All metadata removed and verified clean" or a warning saying what was left.
+- Pixel watermarks (e.g. Google SynthID) live in the image itself, not metadata, and are not touched.
+- Cleaned files are kept on Railway for 24 h (a redeploy clears them sooner): save them promptly.
+
 ## One-tap iOS Shortcut (copy link, tap icon, it starts)
 Shortcuts app: **+**, name it **Recreate**, then add:
 1. **Get Clipboard**

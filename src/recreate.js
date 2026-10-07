@@ -27,6 +27,7 @@ import { config } from './config.js';
 import { db } from './db.js';
 import { wavespeedRun } from './reels.js';
 import { run, FFMPEG, getYtDlp, ytFfmpegArgs } from './bin.js';
+import { cleanFile } from './clean.js';
 
 // ---- knobs ----
 const WORK_ROOT = process.env.RECREATE_WORK_DIR || join(tmpdir(), 'recreate-jobs');
@@ -39,6 +40,21 @@ const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
 const PRICE_PER_SEC = { '480p': 0.075, '720p': 0.15, '1080p': 0.30 };
 const WAN_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
+// Image mode: put your model into a reference photo with an image-edit model (prices per WaveSpeed docs, Oct 2026).
+// images[] order: Image 1 = the reference photo, Image 2.. = your library picks.
+const IMAGE_MODELS = {
+  nano:  { path: 'google/nano-banana-pro/edit', label: 'Nano Banana Pro', max: 14, aspect: true, res: ['1k', '2k', '4k'] },
+  gpt:   { path: 'openai/gpt-image-2/edit',     label: 'GPT Image 2',     max: 16, aspect: true, res: ['1k', '2k', '4k'], quality: true },
+  wan27: { path: 'alibaba/wan-2.7/image-edit',  label: 'Wan 2.7 Edit',    max: 9,  aspect: false, res: [] },
+};
+const IMG_ASPECTS = ['1:1', '3:2', '2:3', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+const GPT_PRICE = { low: { '1k': 0.02, '2k': 0.03, '4k': 0.04 }, medium: { '1k': 0.07, '2k': 0.11, '4k': 0.19 }, high: { '1k': 0.23, '2k': 0.41, '4k': 0.73 } };
+function imageCost(model, { resolution = '1k', quality = 'medium', nImages = 1 } = {}) {
+  if (model === 'wan27') return 0.03;
+  if (model === 'nano') return resolution === '4k' ? 0.24 : 0.14;
+  return +((GPT_PRICE[quality]?.[resolution] ?? 0.07) + 0.012 * Math.max(0, nImages - 1)).toFixed(3);
+}
+
 const jobs = new Map();   // jobId -> job
 const files = new Map();  // token -> { path, type, jobId }
 
@@ -49,6 +65,8 @@ function makeJob() {
     id, dir: join(WORK_ROOT, id), createdAt: Date.now(),
     status: 'idle',          // idle | downloading | ready | error
     error: null, log: [],
+    kind: 'video',           // 'video' | 'image'
+    scene: null,             // image mode: { path, token, w, h } the reference photo
     src: null,               // { path, token, w, h, dur }
     edit: null,              // { path, token, w, h, dur }
     gens: [],                // [{ id, status, url, error, params, startedAt }]
@@ -68,7 +86,7 @@ function registerFile(path, jobId) {
 }
 function mime(p) {
   const e = extname(p).toLowerCase();
-  return e === '.mp4' ? 'video/mp4' : e === '.mov' ? 'video/quicktime' : e === '.webm' ? 'video/webm'
+  return e === '.mp4' ? 'video/mp4': e === '.mov' ? 'video/quicktime' : e === '.webm' ? 'video/webm'
     : e === '.png' ? 'image/png' : e === '.webp' ? 'image/webp' : 'image/jpeg';
 }
 function publicBase(req) {
@@ -355,10 +373,12 @@ async function ensureBucket() {
 }
 // One image can show several things (face + upper body, face + outfit, ...), so each image has a
 // SET of tags. "upper" = upper body, "body" = full body.
-const TAGS = ['face', 'upper', 'body', 'outfit', 'background', 'other'];
+// "shape" = body shape only (proportions), nothing else taken from that image.
+const TAGS = ['face', 'upper', 'body', 'shape', 'outfit', 'background', 'other'];
 function normTags(input) {
   const raw = Array.isArray(input) ? input.join(' ') : String(input || '');
   const s = raw.toLowerCase()
+    .replace(/body[\s_-]*shape(\s*only)?|figure|proportions?|curves/g, 'shape')
     .replace(/upper[\s_-]*body/g, 'upper').replace(/full[\s_-]*body/g, 'body')
     .replace(/clothes|clothing|outfits?/g, 'outfit')
     .replace(/backgrounds?|\bbg\b|scene|setting|location|room/g, 'background');
@@ -420,14 +440,41 @@ Keep it SIMPLE and plain: 3 to 6 short sentences, 50 to 110 words, everyday word
 You are given a BASE prompt. Keep its meaning and structure (who is replaced, which Image supplies
 the face/hair, body, outfit and background, what stays the same as Video 1). The BASE prompt's choice
 of where the outfit and the background come from (Video 1 or a specific Image) is final; never change
-it. Improve it only by adding a few
+it. Keep every "keep ... the same as in Video 1" sentence from the BASE word for word, and describe an
+outfit only from the source the BASE names (when it stays as in Video 1, never describe the outfit
+worn in the reference Images). Improve it only by adding a few
 concrete words from what you actually see, e.g. the woman's hair colour and length from the Image,
 what she is doing in Video 1 (dancing, walking toward the camera, posing in a mirror) and the setting.
-One image may show several things (e.g. face + outfit); use it for each.
+One image may show several things (e.g. face + outfit); use it for each. An image marked "body shape
+only" supplies ONLY body shape and proportions (bust, waist, hips, butt); describe that figure briefly
+and take nothing else from it.
 Always keep: same movements, gestures, timing and facial expressions as the woman in Video 1; same
 camera angle and camera movement as Video 1; realistic, natural skin, real phone video look.
 Rules: never mention resolution, aspect ratio, fps or duration. Never use negative phrasing
 ("no", "without", "avoid", "don't"); say what you want instead. Output ONLY the prompt text.`;
+
+// Image mode: image-edit models (Nano Banana Pro, GPT Image 2, Wan 2.7 Edit). Image 1 is the reference
+// photo to recreate; Image 2, 3, ... are the user's model references.
+const IMAGE_PROMPT_SYSTEM = `You write prompts for an AI image-editing model that takes several input images.
+Inputs are referred to ONLY by position: "Image 1" is the reference photo to recreate, "Image 2",
+"Image 3", ... are reference images of the user's model (in the exact order listed below).
+
+Keep it SIMPLE and plain: 3 to 6 short sentences, 50 to 110 words, everyday words, no lists.
+You are given a BASE prompt. Keep its meaning and structure (who is replaced, which Image supplies the
+face/hair, body, outfit and background, what stays the same as Image 1). The BASE prompt's choice of
+where the outfit and the background come from is final; never change it. Keep every "keep ... the same
+as in Image 1" sentence from the BASE word for word, and describe an outfit only from the Image the BASE
+says the outfit comes from (when it stays as in Image 1, describe Image 1's outfit, never one from
+the model's reference images). Improve it only by adding a
+few concrete words from what you actually see: the woman's hair colour and length, her pose in Image 1
+(e.g. sitting on a bed, mirror selfie, leaning on a car), the outfit and the setting.
+One image may show several things (e.g. face + outfit); use it for each. An image marked "body shape
+only" supplies ONLY body shape and proportions (bust, waist, hips, butt); describe that figure briefly
+and take nothing else from it.
+Always keep: the exact pose, expression, framing and camera angle of Image 1; realistic, natural skin
+texture, real phone photo look.
+Rules: never mention resolution or aspect ratio. Never use negative phrasing ("no", "without", "avoid",
+"don't"); say what you want instead. Output ONLY the prompt text.`;
 
 async function extractFrames(videoPath, dur, dir) {
   const out = [];
@@ -440,32 +487,101 @@ async function extractFrames(videoPath, dur, dir) {
 }
 
 async function writePrompt(job, refs, template, extra, base) {
+  const isImg = job.kind === 'image';
   const clip = job.edit || job.src;
-  const goal = [TEMPLATES[template] ?? '', String(extra || '').trim()].filter(Boolean).join(' ')
+  const goal = [isImg ? '' : TEMPLATES[template] ?? '', String(extra || '').trim()].filter(Boolean).join(' ')
     + (base ? `\nBASE prompt: ${String(base).slice(0, 1500)}` : '');
   if (!config.gemini.apiKey) throw new Error('GEMINI_API_KEY is not set');
   const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
   const safetySettings = [HarmCategory.HARM_CATEGORY_HARASSMENT, HarmCategory.HARM_CATEGORY_HATE_SPEECH,
     HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT]
     .map((category) => ({ category, threshold: HarmBlockThreshold.BLOCK_NONE }));
-  const model = genAI.getGenerativeModel({ model: VISION_MODEL, systemInstruction: PROMPT_SYSTEM, safetySettings });
 
-  const parts = [{ text: `GOAL: ${goal || 'Recreate Video 1 with the reference person.'}` }];
+  const head = { text: `GOAL: ${goal || (isImg ? 'Put the reference person into Image 1.' : 'Recreate Video 1 with the reference person.')}` };
+  const imgParts = [];
+  const off = isImg ? 2 : 1;   // image mode: Image 1 is the reference photo, picks start at Image 2
   for (const [i, r] of refs.entries()) {
     const res = await fetch(r.url);
     if (!res.ok) throw new Error(`could not load reference ${i + 1}`);
     const buf = Buffer.from(await res.arrayBuffer());
-    parts.push({ text: `Image ${i + 1} (role: ${r.role || 'reference'}):` });
-    parts.push({ inlineData: { mimeType: res.headers.get('content-type') || 'image/jpeg', data: buf.toString('base64') } });
+    imgParts.push({ text: `Image ${i + off} (shows: ${r.role || 'reference'}):` });
+    imgParts.push({ inlineData: { mimeType: res.headers.get('content-type') || 'image/jpeg', data: buf.toString('base64') } });
   }
-  const frames = await extractFrames(clip.path, clip.dur, job.dir);
-  parts.push({ text: 'Frames from Video 1 (start, middle, end):' });
-  for (const f of frames) parts.push({ inlineData: { mimeType: 'image/jpeg', data: (await readFile(f)).toString('base64') } });
+  const frameParts = [];
+  if (isImg) {
+    frameParts.push({ text: 'Image 1 (the reference photo to recreate):' });
+    frameParts.push({ inlineData: { mimeType: 'image/jpeg', data: (await readFile(job.scene.path)).toString('base64') } });
+  } else {
+    frameParts.push({ text: 'Frames from Video 1 (start, middle, end):' });
+    for (const f of await extractFrames(clip.path, clip.dur, job.dir))
+      frameParts.push({ inlineData: { mimeType: 'image/jpeg', data: (await readFile(f)).toString('base64') } });
+  }
 
-  const res = await model.generateContent({ contents: [{ role: 'user', parts }] });
-  const txt = res.response.text().trim().replace(/^["'`]+|["'`]+$/g, '');
-  if (!txt) throw new Error('Gemini returned an empty prompt');
-  return txt;
+  // Google sometimes refuses (PROHIBITED_CONTENT can't be switched off), runs out of free quota on
+  // one model, or is overloaded. Try a few models, then with less visual input, before giving up.
+  const models = [...new Set([VISION_MODEL, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
+  const inputs = isImg
+    ? [[head, ...frameParts, ...imgParts], [head, ...imgParts], [head, ...frameParts]]
+    : [[head, ...imgParts, ...frameParts], [head, ...imgParts], [head, ...frameParts]];
+  const why = [];
+  for (const parts of inputs) {
+    for (const name of models) {
+      try {
+        const model = genAI.getGenerativeModel({ model: name, systemInstruction: isImg ? IMAGE_PROMPT_SYSTEM : PROMPT_SYSTEM, safetySettings });
+        const res = await model.generateContent({ contents: [{ role: 'user', parts }] });
+        const block = res.response.promptFeedback?.blockReason || res.response.candidates?.[0]?.finishReason;
+        if (/SAFETY|PROHIBITED|BLOCK|OTHER/i.test(block || '') && !res.response.candidates?.[0]?.content) throw new Error(`blocked (${block})`);
+        const txt = res.response.text().trim().replace(/^["'`]+|["'`]+$/g, '');
+        if (txt) { logLine(job, `ai prompt via ${name}${why.length ? ` after: ${why.join('; ')}` : ''}`); return { prompt: txt }; }
+        throw new Error('empty reply');
+      } catch (e) {
+        const m = e.message || String(e);
+        const short = /PROHIBITED|SAFETY|blocked/i.test(m) ? 'Google blocked the images'
+          : /429|quota|exhausted/i.test(m) ? 'free Gemini quota used up'
+          : /503|overloaded|unavailable/i.test(m) ? 'Google overloaded'
+          : /API key|API_KEY|403|permission/i.test(m) ? 'Gemini API key rejected'
+          : /404|not found/i.test(m) ? 'model unavailable'
+          : m.replace(/\[GoogleGenerativeAI Error\]:\s*/i, '').replace(/Error fetching from \S+:?\s*/i, '').slice(0, 120) || 'Google error';
+        why.push(`${name}: ${short}`);
+        console.warn(`[recreate] ai prompt ${name} failed: ${m.slice(0, 300)}`);
+        if (/blocked/i.test(short)) break;           // same input will be blocked by every model, so drop some input
+      }
+    }
+  }
+  logLine(job, `ai prompt failed: ${why.join('; ')}`);
+  if (base) return { prompt: String(base), fallback: true, reason: [...new Set(why.map((w) => w.split(': ')[1]))].join(', ') };
+  throw new Error(`AI prompt failed (${why.join('; ')})`);
+}
+
+// ---------------------------------------------------------------- 5. clean results
+// Every finished video/image is downloaded once, stripped of ALL metadata (AI / C2PA / Exif / XMP /
+// encoder tags) and verified on our own server (free, no API calls), then served from /rf/.
+async function finishGen(job, gen, req, rawUrl) {
+  gen.status = 'cleaning';
+  const raw = join(job.dir, `gen_${gen.id}_raw`);
+  try {
+    let lastErr;
+    for (let a = 1; a <= 3; a++) {                    // WaveSpeed's CDN can lag a moment after "completed"
+      try {
+        const up = await fetch(rawUrl);
+        if (!up.ok) throw new Error(`HTTP ${up.status}`);
+        await pipeline(Readable.fromWeb(up.body), createWriteStream(raw));
+        lastErr = null; break;
+      } catch (e) { lastErr = e; await sleep(2000 * a); }
+    }
+    if (lastErr) throw new Error(`could not download the result (${lastErr.message})`);
+    const c = await cleanFile(raw, join(job.dir, `result_${gen.id}`));
+    gen.url = fileUrl(req, registerFile(c.path, job.id));
+    gen.clean = { ok: c.verify.ok, removed: c.removed, problems: c.verify.problems };
+    logLine(job, c.verify.ok ? `metadata removed and verified clean (${c.removed.join(', ') || 'nothing was there'})`
+      : `metadata check found: ${c.verify.problems.join(', ')}`);
+  } catch (e) {
+    rm(raw, { force: true }).catch(() => {});
+    gen.url = rawUrl;                                  // still give the result, flagged as NOT cleaned
+    gen.clean = { ok: false, error: e.message.slice(0, 200) };
+    logLine(job, `metadata cleaning failed: ${e.message.slice(0, 200)}`);
+  }
+  gen.status = 'done';
 }
 
 // ---------------------------------------------------------------- cleanup
@@ -473,7 +589,9 @@ setInterval(async () => {
   const cutoff = Date.now() - JOB_TTL_MS;
   for (const [id, job] of jobs) {
     if (job.createdAt > cutoff) continue;
-    if (job.gens.some((g) => g.status === 'running')) continue;
+    if (job.gens.some((g) => g.status === 'running' || g.status === 'cleaning')) continue;
+    // cleaned results stay downloadable for 24 h (a redeploy also clears them, so save promptly)
+    if (job.gens.some((g) => g.status === 'done') && job.createdAt > Date.now() - 24 * 3600 * 1000) continue;
     jobs.delete(id);
     for (const [t, f] of files) if (f.jobId === id) files.delete(t);
     await rm(job.dir, { recursive: true, force: true }).catch(() => {});
@@ -481,6 +599,8 @@ setInterval(async () => {
 }, 30 * 60 * 1000).unref();
 
 // ================================================================ routes
+export const _forTests = { makeJob, finishGen };
+
 export function mountRecreate(app) {
   const r = express.Router();
 
@@ -518,13 +638,85 @@ export function mountRecreate(app) {
     }
   });
 
+  // ---- image mode: reference photo (upload as data URL, or an image link) ----
+  r.post('/image/start', async (req, res) => {
+    const job = makeJob();
+    job.kind = 'image';
+    const raw = join(job.dir, 'scene_raw');
+    try {
+      await mkdir(job.dir, { recursive: true });
+      const m = String(req.body?.data || '').match(/^data:image\/[\w+.-]+;base64,(.+)$/);
+      const url = String(req.body?.url || '').trim();
+      if (m) await writeFile(raw, Buffer.from(m[1], 'base64'));
+      else if (/^https?:\/\//.test(url)) {
+        const up = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        if (!up.ok) throw new Error(`could not fetch that image (HTTP ${up.status})`);
+        if (!/^image\//.test(up.headers.get('content-type') || 'image/')) throw new Error('that link is a web page, not an image. Long-press the image and copy the image address, or save it and upload.');
+        await pipeline(Readable.fromWeb(up.body), createWriteStream(raw));
+      } else throw new Error('upload a photo or paste an image link');
+      // keep it sharp: long side up to 2048 (what the edit models use), as a high-quality JPEG
+      const scene = join(job.dir, 'scene.jpg');
+      await run(FFMPEG, ['-y', '-i', raw, '-vf', "scale='if(gt(iw,ih),min(2048,iw),-2)':'if(gt(iw,ih),-2,min(2048,ih))'", '-frames:v', '1', '-q:v', '2', scene], { timeoutMs: 30000 });
+      const info = await probe(scene);
+      job.scene = { path: scene, token: registerFile(scene, job.id), w: info.w, h: info.h };
+      job.status = 'ready';
+      logLine(job, `reference photo: ${info.w}x${info.h}`);
+      res.json({ jobId: job.id, url: fileUrl(req, job.scene.token), w: info.w, h: info.h });
+    } catch (e) {
+      jobs.delete(job.id);
+      await rm(job.dir, { recursive: true, force: true }).catch(() => {});
+      res.status(400).json({ error: e.message.slice(0, 300) });
+    } finally { rm(raw, { force: true }).catch(() => {}); }
+  });
+
+  r.post('/image/generate', async (req, res) => {
+    const job = getJob(req, res); if (!job) return;
+    if (!job.scene) return res.status(400).json({ error: 'add a reference photo first' });
+    const b = req.body || {};
+    const key = IMAGE_MODELS[b.model] ? b.model : 'nano';
+    const M = IMAGE_MODELS[key];
+    const prompt = String(b.prompt || '').trim();
+    if (!prompt) return res.status(400).json({ error: 'write a prompt first' });
+    const refUrls = (Array.isArray(b.refUrls) ? b.refUrls : []).filter((u) => /^https:\/\//.test(u)).slice(0, M.max - 1);
+    const images = [fileUrl(req, job.scene.token), ...refUrls];
+    const resolution = M.res.includes(b.resolution) ? b.resolution : (M.res[0] || null);
+    const quality = M.quality && ['low', 'medium', 'high'].includes(b.quality) ? b.quality : (M.quality ? 'medium' : null);
+    const aspect = M.aspect && IMG_ASPECTS.includes(b.aspect_ratio) ? b.aspect_ratio : null;   // null = match Image 1
+    const input = {
+      prompt, images,
+      ...(aspect ? { aspect_ratio: aspect } : {}),
+      ...(resolution ? { resolution } : {}),
+      ...(quality ? { quality } : {}),
+      ...(key !== 'wan27' ? { output_format: key === 'gpt' ? 'jpeg' : 'png' } : {}),
+      ...(key === 'wan27' && Number.isInteger(b.seed) ? { seed: b.seed } : {}),
+    };
+    const gen = {
+      id: randomBytes(6).toString('hex'), status: 'running', url: null, error: null, startedAt: Date.now(),
+      params: { kind: 'image', model: M.label, resolution: resolution || '', aspect_ratio: aspect || 'auto', quality: quality || '',
+        refs: refUrls.length, cost: imageCost(key, { resolution, quality, nImages: images.length }) },
+    };
+    job.gens.unshift(gen);
+    res.json({ genId: gen.id, params: gen.params });
+    try {
+      logLine(job, `${M.label}: ${images.length} image(s), ${resolution || 'native'} ${aspect || 'auto'}${quality ? ' ' + quality : ''}…`);
+      const rawUrl = await wavespeedRun(M.path, input, { pollMs: 2500, timeoutMs: 6 * 60 * 1000 });
+      logLine(job, 'image ready, removing metadata…');
+      await finishGen(job, gen, req, rawUrl);
+    } catch (e) {
+      gen.status = 'error';
+      gen.error = e.message.slice(0, 400);
+      logLine(job, `image failed: ${gen.error}`);
+    }
+  });
+
   r.get('/job/:id', (req, res) => {
     const job = getJob(req, res); if (!job) return;
     res.json({
-      id: job.id, status: job.status, error: job.error, log: job.log,
+      id: job.id, kind: job.kind, status: job.status, error: job.error, log: job.log,
+      scene: job.scene && { url: fileUrl(req, job.scene.token), w: job.scene.w, h: job.scene.h },
       src: job.src && { url: fileUrl(req, job.src.token), w: job.src.w, h: job.src.h, dur: job.src.dur },
       edit: job.edit && { url: fileUrl(req, job.edit.token), w: job.edit.w, h: job.edit.h, dur: job.edit.dur, start: job.edit.start, end: job.edit.end },
-      gens: job.gens.map((g) => ({ id: g.id, status: g.status, url: g.url, error: g.error, params: g.params, startedAt: g.startedAt })),
+      gens: job.gens.map((g) => ({ id: g.id, status: g.status, url: g.url, error: g.error, params: g.params, startedAt: g.startedAt, clean: g.clean })),
     });
   });
 
@@ -542,11 +734,11 @@ export function mountRecreate(app) {
 
   r.post('/autoprompt', async (req, res) => {
     const job = getJob(req, res); if (!job) return;
-    if (!job.src) return res.status(400).json({ error: 'no video yet' });
-    const refs = Array.isArray(req.body?.refs) ? req.body.refs.slice(0, 10) : [];
+    if (!job.src && !job.scene) return res.status(400).json({ error: 'no video or photo yet' });
+    const refs = Array.isArray(req.body?.refs) ? req.body.refs.slice(0, 15) : [];
     if (!refs.length) return res.status(400).json({ error: 'pick at least one reference image first' });
     try {
-      res.json({ prompt: await writePrompt(job, refs, req.body?.template, req.body?.extra, req.body?.base) });
+      res.json(await writePrompt(job, refs, req.body?.template, req.body?.extra, req.body?.base));
     } catch (e) {
       res.status(500).json({ error: e.message.slice(0, 400) });
     }
@@ -583,9 +775,9 @@ export function mountRecreate(app) {
     res.json({ genId: gen.id, params: gen.params });
     try {
       logLine(job, `Wan 3.0: ${resolution} ${aspect} ${duration}s, ${refUrls.length} ref image(s)…`);
-      gen.url = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
-      gen.status = 'done';
-      logLine(job, 'video ready');
+      const rawUrl = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
+      logLine(job, 'video ready, removing metadata…');
+      await finishGen(job, gen, req, rawUrl);
     } catch (e) {
       gen.status = 'error';
       gen.error = e.message.slice(0, 400);
@@ -596,12 +788,21 @@ export function mountRecreate(app) {
   // Download a finished result through us (lets the phone save it). Only our own outputs.
   r.get('/save', async (req, res) => {
     const u = String(req.query.u || '');
-    const known = [...jobs.values()].some((j) => j.gens.some((g) => g.url === u));
+    // our own cleaned file: stream it straight from disk
+    const own = files.get((u.match(/\/rf\/([a-f0-9]+\.\w+)$/) || [])[1]);
+    if (own && existsSync(own.path)) {
+      res.set('Content-Type', own.type);
+      res.set('Content-Disposition', `attachment; filename="recreate_${Date.now()}${extname(own.path)}"`);
+      return pipeline(createReadStream(own.path), res).catch(() => {});
+    }
+    const known =[...jobs.values()].some((j) => j.gens.some((g) => g.url === u));
     if (!known) return res.status(404).json({ error: 'unknown result (results are kept for 6 hours)' });
     const up = await fetch(u);
     if (!up.ok) return res.status(502).json({ error: `source HTTP ${up.status}` });
-    res.set('Content-Type', up.headers.get('content-type') || 'video/mp4');
-    res.set('Content-Disposition', `attachment; filename="recreate_${Date.now()}.mp4"`);
+    const type = up.headers.get('content-type') || 'video/mp4';
+    const ext = /png/.test(type) ? 'png' : /jpe?g/.test(type) ? 'jpg' : /webp/.test(type) ? 'webp' : 'mp4';
+    res.set('Content-Type', type);
+    res.set('Content-Disposition', `attachment; filename="recreate_${Date.now()}.${ext}"`);
     await pipeline(Readable.fromWeb(up.body), res);
   });
 
@@ -669,6 +870,8 @@ export function mountRecreate(app) {
 
   r.get('/config', (_req, res) => res.json({
     prices: PRICE_PER_SEC, aspects: WAN_ASPECTS, templates: Object.keys(TEMPLATES),
+    imageModels: Object.fromEntries(Object.entries(IMAGE_MODELS).map(([k, m]) => [k, { label: m.label, max: m.max, aspect: m.aspect, res: m.res, quality: Boolean(m.quality) }])),
+    imageAspects: IMG_ASPECTS, gptPrice: GPT_PRICE,
     wavespeed: Boolean(process.env.WAVESPEED_API_KEY), gemini: Boolean(config.gemini.apiKey),
     fallbackDownloader: Boolean(process.env.COBALT_API_URL),
     igCookies: Boolean(process.env.YT_DLP_COOKIES_TXT || process.env.YT_DLP_COOKIES),
