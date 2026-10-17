@@ -71,7 +71,16 @@
     width:24px; height:24px; border-radius:50%; display:grid; place-items:center; }
   .tile .role { position:absolute; left:0; right:0; bottom:0; font-size:11px; padding:3px 5px; background:linear-gradient(transparent,rgba(0,0,0,.85));
     color:#fff; text-transform:capitalize; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .tile .edit { position:absolute; top:4px; right:4px; width:26px; height:26px; padding:0; border-radius:50%; background:rgba(0,0,0,.6); color:#fff; font-size:14px; }
+  .tile .edit { position:absolute; top:4px; right:4px; height:30px; padding:0 9px; border-radius:15px; background:rgba(0,0,0,.65); color:#fff; font-size:12px; font-weight:700; }
+
+  /* photo editor sheet */
+  .sheet { position:fixed; inset:0; z-index:50; background:rgba(0,0,0,.55); display:flex; align-items:flex-end; }
+  .sheetBox { width:100%; max-height:88vh; overflow:auto; background:var(--card); border-top:1px solid var(--line);
+    border-radius:18px 18px 0 0; padding:14px 14px calc(env(safe-area-inset-bottom) + 14px); }
+  .sheetTop { display:flex; gap:12px; align-items:center; }
+  .sheetTop img { width:76px; height:100px; object-fit:cover; border-radius:10px; flex:none; background:#0e121a; }
+  .sheetTop .grow { flex:1; min-width:0; }
+  #shTags .chip { padding:11px 14px; font-size:15px; }
   .picked { font-size:13px; color:var(--mut); margin-top:8px; }
 
   /* results */
@@ -286,6 +295,26 @@
   </details>
 </div>
 
+<!-- ============ PHOTO EDITOR SHEET ============ -->
+<div class="sheet hidden" id="sheet">
+  <div class="sheetBox">
+    <div class="sheetTop">
+      <img id="shImg" alt="">
+      <div class="grow">
+        <input type="text" id="shName" placeholder="Name (optional)" />
+        <div class="status" id="shStatus"></div>
+      </div>
+    </div>
+    <label>What this photo shows <small>(tap to switch on / off, saves by itself)</small></label>
+    <div class="chips" id="shTags"></div>
+    <button class="wide sec" id="shPick"></button>
+    <div class="row" style="margin-top:8px">
+      <button class="sec grow" id="shDel">🗑 Delete photo</button>
+      <button class="grow" id="shDone">Done</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const store = { get:(k,d='')=>{ try { return localStorage.getItem(k) ?? d; } catch { return d; } },
@@ -302,8 +331,10 @@ const OUTFIT_OPTS = [['video','Same as video'], ['image','From my outfit image']
 const BG_OPTS = [['video','Same as video'], ['image','From my background image']];
 // One image can show several things, so images carry a SET of tags.
 // "shape" = body shape only (bust, waist, hips, butt); its face/hair/outfit are ignored.
-const TAGS = ['face','upper','body','shape','outfit','background','other'];
-const TAG_LABEL = { face:'Face', upper:'Upper body', body:'Full body', shape:'Body shape only', outfit:'Outfit', background:'Background', other:'Other' };
+// "lower" = lower body, "bust" = breast size, "butt" = butt size (each used only for that part).
+const TAGS = ['face','upper','lower','body','shape','bust','butt','outfit','background','other'];
+const TAG_LABEL = { face:'Face', upper:'Upper body', lower:'Lower body', body:'Full body', shape:'Body shape only',
+  bust:'Breast size', butt:'Butt size', outfit:'Outfit', background:'Background', other:'Other' };
 const tagText = (tags) => (tags || ['other']).map((t) => TAG_LABEL[t] || t).join(' + ');
 
 // ---------- password (stored once; can arrive via ?pass= from the Shortcut) ----------
@@ -570,7 +601,7 @@ function renderGrid() {
     return `<div class="tile${n>=0?' sel':''}" data-f="${i.file}">
       <img src="${i.thumb}" loading="lazy" alt="">
       ${n>=0 ? `<div class="num">${n+1+pickOffset()}</div>` : ''}
-      <button class="edit" data-e="${i.file}">⋯</button>
+      <button class="edit" data-e="${i.file}">✎ Tags</button>
       <div class="role">${esc(tagText(i.tags))}${i.name && i.name !== 'ref' ? ' · ' + esc(i.name) : ''}</div></div>`;
   }).join('');
   $('grid').querySelectorAll('.tile').forEach((t) => t.onclick = (e) => {
@@ -583,21 +614,97 @@ function renderGrid() {
   const picks = selected.map((f, k) => { const i = library.find((x) => x.file === f); return `Image ${k+1+pickOffset()} = ${i ? tagText(i.tags) + (i.name && i.name!=='ref' ? ' (' + i.name + ')' : '') : '?'}`; });
   $('picked').textContent = picks.length ? picks.join(' · ') : 'Nothing picked yet. Tip: pick the face shot first.';
 }
-async function tileMenu(file) {
+// ---- photo editor sheet: tap chips to change tags, saves instantly, prompt follows live ----
+// Tags are applied on screen right away; saving to the server is queued per photo (one rename at a
+// time, always with the latest tags + name), and the photo's picks are carried over to its new name.
+let sheetId = null;
+const saveState = new Map();   // photo id -> { timer, running, again }
+const itemById = (id) => library.find((x) => x.id === id);
+function tileMenu(file) {
   const i = library.find((x) => x.file === file); if (!i) return;
-  const choice = prompt(`"${i.name}" (${tagText(i.tags)})\nType: 1 rename, 2 change tags, 3 delete`, '');
-  try {
-    if (choice === '1') { const name = prompt('New name', i.name); if (name != null) await api('/library/update', { file, name }); }
-    else if (choice === '2') {
-      const t = prompt('What does this image show? Type any combo, e.g.\n"face, upper body"  or  "face, outfit"  or  "full body"\n(options: face, upper body, full body, body shape, outfit, background, other)', tagText(i.tags).replace(/ \+ /g, ', ').toLowerCase());
-      if (t) await api('/library/update', { file, tags: t });
-    }
-    else if (choice === '3') { if (confirm('Delete this image from your library?')) await api('/library/delete', { file }); }
-    else return;
-    selected = selected.filter((f) => f !== file); store.set('recreate_sel', JSON.stringify(selected));
-    await loadLibrary();
-  } catch (e) { setStatus('libStatus', e.message, 'err'); }
+  sheetId = i.id;
+  $('shImg').src = i.thumb;
+  $('shName').value = i.name && i.name !== 'ref' ? i.name : '';
+  setStatus('shStatus', '');
+  renderSheet();
+  $('sheet').classList.remove('hidden');
 }
+function renderSheet() {
+  const i = itemById(sheetId); if (!i) return closeSheet();
+  $('shTags').innerHTML = TAGS.map((t) => '<button class="chip' + (i.tags.includes(t) ? ' on' : '') + '" data-t="' + t + '">' + TAG_LABEL[t] + '</button>').join('');
+  $('shTags').querySelectorAll('.chip').forEach((b) => b.onclick = () => toggleTag(b.dataset.t));
+  const k = selected.indexOf(i.file);
+  $('shPick').textContent = k >= 0 ? '✓ Picked as Image ' + (k + 1 + pickOffset()) + ' (tap to unpick)' : '＋ Pick this photo';
+}
+function toggleTag(t) {
+  const i = itemById(sheetId); if (!i) return;
+  let tags = i.tags.includes(t) ? i.tags.filter((x) => x !== t) : [...i.tags.filter((x) => x !== 'other'), t];
+  if (!tags.length) tags = ['other'];
+  i.tags = TAGS.filter((x) => tags.includes(x));      // keep the standard order
+  afterLocalChange(i);
+}
+function afterLocalChange(i) {
+  renderSheet(); renderGrid(); refreshPrompt();
+  if (mode === 'image') buildImgGen();
+  setStatus('shStatus', '<span class="spin"></span>Saving…');
+  queueSave(i.id);
+}
+function queueSave(id) {
+  const st = saveState.get(id) || {};
+  saveState.set(id, st);
+  clearTimeout(st.timer);
+  st.timer = setTimeout(() => runSave(id), 500);       // wait for a burst of taps to finish
+}
+async function runSave(id) {
+  const st = saveState.get(id);
+  if (st.running) { st.again = true; return; }
+  st.running = true;
+  try {
+    do {
+      st.again = false;
+      const i = itemById(id); if (!i) break;
+      const oldFile = i.file;
+      const r = await api('/library/update', { file: oldFile, tags: i.tags, name: i.name || 'ref' });
+      if (r.file && r.file !== oldFile) {
+        i.file = r.file; i.url = r.url; i.thumb = r.thumb;
+        selected = selected.map((f) => (f === oldFile ? r.file : f));
+        store.set('recreate_sel', JSON.stringify(selected));
+      }
+    } while (st.again);
+    if (sheetId === id) setStatus('shStatus', '✅ Saved', 'ok');
+    renderGrid(); refreshPrompt();
+  } catch (e) {
+    if (sheetId === id) setStatus('shStatus', 'Did not save: ' + esc(e.message) + '. Reloading your library…', 'err');
+    await loadLibrary();
+    if (sheetId === id) renderSheet();
+  } finally { st.running = false; }
+}
+function closeSheet() { $('sheet').classList.add('hidden'); sheetId = null; }
+$('shDone').onclick = closeSheet;
+$('sheet').onclick = (e) => { if (e.target === $('sheet')) closeSheet(); };
+$('shName').oninput = () => {
+  const i = itemById(sheetId); if (!i) return;
+  i.name = $('shName').value.trim() || 'ref';
+  afterLocalChange(i);
+};
+$('shPick').onclick = () => {
+  const i = itemById(sheetId); if (!i) return;
+  const k = selected.indexOf(i.file);
+  if (k >= 0) selected.splice(k, 1); else if (selected.length < (mode === 'image' ? 15 : 10)) selected.push(i.file);
+  store.set('recreate_sel', JSON.stringify(selected));
+  renderSheet(); renderGrid(); updateCost(); refreshPrompt();
+  if (mode === 'image') buildImgGen();
+};
+$('shDel').onclick = async () => {
+  const i = itemById(sheetId); if (!i) return;
+  if (!confirm('Delete this photo from your library?')) return;
+  try {
+    clearTimeout(saveState.get(i.id)?.timer);
+    await api('/library/delete', { file: i.file });
+    selected = selected.filter((f) => f !== i.file); store.set('recreate_sel', JSON.stringify(selected));
+    closeSheet(); await loadLibrary(); refreshPrompt();
+  } catch (e) { setStatus('shStatus', esc(e.message), 'err'); }
+};
 
 // Multi-select: tap every tag that applies to the photos you're about to upload.
 let addTags = (() => { try { const t = JSON.parse(store.get('recreate_addtags', '["face"]')); return Array.isArray(t) && t.length ? t : ['face']; } catch { return ['face']; } })();
@@ -694,11 +801,27 @@ function simplePrompt() {
   const all = picks.map((_, k) => k + 1 + off);
   const withTag = (...t) => picks.map((p, k) => (p.tags || []).some((x) => t.includes(x)) ? k + 1 + off : 0).filter(Boolean);
   const face = withTag('face').length ? withTag('face') : [all[0]];
-  const body = withTag('body', 'upper');
-  const shape = withTag('shape');
-  const shapeLine = shape.length ? `Give her the exact body shape and proportions of the woman in ${imgList(shape)}: the same bust size, waist, hips and butt. Use ${imgList(shape)} only for her body shape.` : '';
-  // an image tagged Outfit/Background; if none is tagged, fall back to the last pick that isn't the face or body-shape shot
-  const lastOther = () => { const o = all.filter((n) => !face.includes(n) && !shape.includes(n)); return [o.length ? o[o.length - 1] : all[all.length - 1]]; };
+  const body = withTag('body');                 // full body = her whole figure
+  // Body-part photos (upper / lower body, body shape, breast size, butt size) give ONLY the parts
+  // they are tagged with, one sentence per photo. In a face swap a Full body photo counts as a part too.
+  const PART = { body:'body', upper:'upper body', lower:'lower body (hips and legs)',
+    shape:'body shape and proportions (bust, waist, hips and butt)', bust:'breast size', butt:'butt size' };
+  const partKeys = tpl === 'faceswap' ? ['body','upper','lower','shape','bust','butt'] : ['upper','lower','shape','bust','butt'];
+  const words = (l) => l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' and ' + l[l.length - 1];
+  const partLines = [], partImgs = [];
+  picks.forEach((p, k) => {
+    const n = k + 1 + off, tags = p.tags || [];
+    if (tpl !== 'faceswap' && body.includes(n)) return;          // already her whole body
+    const parts = partKeys.filter((t) => tags.includes(t));
+    if (!parts.length) return;
+    partImgs.push(n);
+    const list = words(parts.map((t) => PART[t]));
+    const onlyThis = tags.every((t) => partKeys.includes(t) || t === 'other');
+    partLines.push(`Give her the exact ${list} of the woman in Image ${n}.`
+      + (onlyThis ? ` Use Image ${n} only for her ${words(parts.map((t) => PART[t].replace(/ \(.*\)$/, '')))}.` : ''));
+  });
+  // an image tagged Outfit/Background; if none is tagged, fall back to the last pick that isn't a face or body-part shot
+  const lastOther = () => { const o = all.filter((n) => !face.includes(n) && !partImgs.includes(n)); return [o.length ? o[o.length - 1] : all[all.length - 1]]; };
   const outfit = outfitSrc === 'image' ? (withTag('outfit').length ? withTag('outfit') : lastOther()) : [];
   const bg = bgSrc === 'image' ? (withTag('background').length ? withTag('background') : lastOther()) : [];
   const same = img
@@ -708,9 +831,9 @@ function simplePrompt() {
   const s = [];
   if (tpl === 'faceswap') {
     s.push(`Replace the woman's face and hair in ${V} with the exact face and hair of the woman in ${imgList(face)}.`);
-    if (shapeLine) s.push(shapeLine);
-    if (outfit.length) s.push(`${shapeLine ? '' : `Keep her body the same as in ${V}. `}She wears the exact outfit from ${imgList(outfit)}.`);
-    else s.push(shapeLine ? `Keep her outfit exactly the same as in ${V}.` : `Keep her body and outfit exactly the same as in ${V}.`);
+    s.push(...partLines);
+    if (outfit.length) s.push(`${partLines.length ? '' : `Keep her body the same as in ${V}. `}She wears the exact outfit from ${imgList(outfit)}.`);
+    else s.push(partLines.length ? `Keep her outfit exactly the same as in ${V}.` : `Keep her body and outfit exactly the same as in ${V}.`);
   } else {
     const who = [...new Set([...face, ...body])].sort((a, b) => a - b);
     s.push(tpl === 'recreate'
@@ -718,7 +841,7 @@ function simplePrompt() {
       : `Replace the woman in ${V} with the woman in ${imgList(who)}.`);
     if (body.length && body.join() === face.join()) s.push(`She has the exact face, hair and body from ${imgList(face)}.`);
     else s.push(`She has the exact face and hair from ${imgList(face)}${body.length ? ` and the exact body from ${imgList(body)}` : ''}.`);
-    if (shapeLine) s.push(shapeLine);
+    s.push(...partLines);
     if (outfit.length) s.push(`She wears the exact outfit from ${imgList(outfit)}.`);
     else s.push(`Keep her outfit exactly the same as in ${V}.`);
   }

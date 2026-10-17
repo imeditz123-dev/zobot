@@ -408,12 +408,15 @@ async function ensureBucket() {
 // One image can show several things (face + upper body, face + outfit, ...), so each image has a
 // SET of tags. "upper" = upper body, "body" = full body.
 // "shape" = body shape only (proportions), nothing else taken from that image.
-const TAGS = ['face', 'upper', 'body', 'shape', 'outfit', 'background', 'other'];
+// "lower" = lower body (hips, legs), "bust" = breast size, "butt" = butt size.
+const TAGS = ['face', 'upper', 'lower', 'body', 'shape', 'bust', 'butt', 'outfit', 'background', 'other'];
 function normTags(input) {
   const raw = Array.isArray(input) ? input.join(' ') : String(input || '');
   const s = raw.toLowerCase()
     .replace(/body[\s_-]*shape(\s*only)?|figure|proportions?|curves/g, 'shape')
-    .replace(/upper[\s_-]*body/g, 'upper').replace(/full[\s_-]*body/g, 'body')
+    .replace(/breasts?([\s_-]*size)?|boobs?|chest|\bbust([\s_-]*size)?/g, 'bust')
+    .replace(/\bbutt([\s_-]*size)?|\bass\b|booty|glutes?|bum/g, 'butt')
+    .replace(/upper[\s_-]*body/g, 'upper').replace(/lower[\s_-]*body/g, 'lower').replace(/full[\s_-]*body/g, 'body')
     .replace(/clothes|clothing|outfits?/g, 'outfit')
     .replace(/backgrounds?|\bbg\b|scene|setting|location|room/g, 'background');
   const set = new Set(s.split(/[\s,+/&-]+/).filter((t) => TAGS.includes(t)));
@@ -481,7 +484,8 @@ concrete words from what you actually see, e.g. the woman's hair colour and leng
 what she is doing in Video 1 (dancing, walking toward the camera, posing in a mirror) and the setting.
 One image may show several things (e.g. face + outfit); use it for each. An image marked "body shape
 only" supplies ONLY body shape and proportions (bust, waist, hips, butt); describe that figure briefly
-and take nothing else from it.
+and take nothing else from it. Images marked "breast size", "butt size", "upper body" or "lower body"
+supply ONLY that part; take nothing else from them.
 Always keep: same movements, gestures, timing and facial expressions as the woman in Video 1; same
 camera angle and camera movement as Video 1; realistic, natural skin, real phone video look.
 Rules: never mention resolution, aspect ratio, fps or duration. Never use negative phrasing
@@ -504,7 +508,8 @@ few concrete words from what you actually see: the woman's hair colour and lengt
 (e.g. sitting on a bed, mirror selfie, leaning on a car), the outfit and the setting.
 One image may show several things (e.g. face + outfit); use it for each. An image marked "body shape
 only" supplies ONLY body shape and proportions (bust, waist, hips, butt); describe that figure briefly
-and take nothing else from it.
+and take nothing else from it. Images marked "breast size", "butt size", "upper body" or "lower body"
+supply ONLY that part; take nothing else from them.
 Always keep: the exact pose, expression, framing and camera angle of Image 1; realistic, natural skin
 texture, real phone photo look.
 Rules: never mention resolution or aspect ratio. Never use negative phrasing ("no", "without", "avoid",
@@ -883,14 +888,21 @@ export function mountRecreate(app) {
     if (!old) return res.status(400).json({ error: 'bad file' });
     const newTags = req.body?.tags != null || req.body?.role != null ? normTags(req.body?.tags ?? req.body?.role) : old.tags;
     const file = `${newTags.join('-')}__${old.id}__${slug(req.body?.name ?? old.name)}.jpg`;
-    if (file === old.file) return res.json({ file });
+    const item = (f) => ({ ...parseName(f), url: publicUrl(`full/${f}`), thumb: publicUrl(`thumb/${f}`) });
+    if (file === old.file) return res.json(item(file));
+    const moved = [];
     try {
       for (const dir of ['full', 'thumb']) {
         const { error } = await db.storage.from(BUCKET).move(`${dir}/${old.file}`, `${dir}/${file}`);
         if (error) throw error;
+        moved.push(dir);
       }
-      res.json({ file });
-    } catch (e) { res.status(500).json({ error: e.message }); }
+      res.json(item(file));
+    } catch (e) {
+      // undo a half-finished rename so full + thumb always share one name
+      for (const dir of moved) await db.storage.from(BUCKET).move(`${dir}/${file}`, `${dir}/${old.file}`).catch(() => {});
+      res.status(500).json({ error: e.message });
+    }
   });
 
   r.post('/library/delete', async (req, res) => {
