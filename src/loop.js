@@ -62,7 +62,7 @@ export async function runCycle() {
           const fanSaidLast = chat.lastMessage?.senderUuid === uuid;
           const hasNew = chat.unreadMessagesCount > 0 || chat.isRead === false || fanSaidLast;
           const needsOpener = settings.opener_enabled && fan.bot_enabled && !fan.opener_sent && !fanSaidLast;
-          if (hasNew || needsOpener) await handleChat(chat, settings);
+          if (hasNew || needsOpener) startReply(uuid, chat, settings);
         }
       } catch (e) {
         console.error(`[loop] chat error: ${e.message}`);
@@ -72,6 +72,27 @@ export async function runCycle() {
 
     if (!hasMore(res)) break;
     page += 1;
+  }
+}
+
+// Replies run side by side (one per fan) instead of one fan after another: a fan used to wait
+// while the bot "read", thought and "typed" to everyone ahead of them, which stacked into
+// multi-minute delays. One fan is never handled twice at once.
+const MAX_PARALLEL_REPLIES = 6;
+const replying = new Set();
+const replyQueue = [];
+function startReply(uuid, chat, settings) {
+  if (!uuid || replying.has(uuid) || replyQueue.some((q) => q.uuid === uuid)) return;
+  replyQueue.push({ uuid, chat, settings });
+  pumpReplies();
+}
+function pumpReplies() {
+  while (replying.size < MAX_PARALLEL_REPLIES && replyQueue.length) {
+    const { uuid, chat, settings } = replyQueue.shift();
+    replying.add(uuid);
+    handleChat(chat, settings)
+      .catch((e) => console.error(`[loop] chat error: ${e.message}`))
+      .finally(() => { replying.delete(uuid); pumpReplies(); });
   }
 }
 

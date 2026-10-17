@@ -38,6 +38,10 @@ export const config = {
     apiKey: process.env.OPENROUTER_API_KEY || '',
     // Uncensored / roleplay models that allow NSFW. Override via OPENROUTER_MODEL.
     model: process.env.OPENROUTER_MODEL || 'sao10k/l3.3-euryale-70b',
+    // Backups OpenRouter switches to automatically if the first is busy (max 3).
+    models: [...new Set([process.env.OPENROUTER_MODEL || 'sao10k/l3.3-euryale-70b',
+      ...(process.env.OPENROUTER_FALLBACK_MODELS || 'thedrummer/cydonia-24b-v4.1,deepseek/deepseek-v3.2')
+        .split(',').map((s) => s.trim()).filter(Boolean)])].slice(0, 3),
   },
   supabase: {
     url: required('SUPABASE_URL'),

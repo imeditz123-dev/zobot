@@ -28,6 +28,7 @@ import { db } from './db.js';
 import { wavespeedRun } from './reels.js';
 import { run, FFMPEG, getYtDlp, ytFfmpegArgs } from './bin.js';
 import { cleanFile } from './clean.js';
+import { noteGemini } from './alerts.js';
 
 // ---- knobs ----
 const WORK_ROOT = process.env.RECREATE_WORK_DIR || join(tmpdir(), 'recreate-jobs');
@@ -557,7 +558,7 @@ async function writePrompt(job, refs, template, extra, base) {
 
   // Google sometimes refuses (PROHIBITED_CONTENT can't be switched off), runs out of free quota on
   // one model, or is overloaded. Try a few models, then with less visual input, before giving up.
-  const models = [...new Set([VISION_MODEL, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
+  const models = [...new Set([VISION_MODEL, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest'])];
   const inputs = isImg
     ? [[head, ...frameParts, ...imgParts], [head, ...imgParts], [head, ...frameParts]]
     : [[head, ...imgParts, ...frameParts], [head, ...imgParts], [head, ...frameParts]];
@@ -574,6 +575,14 @@ async function writePrompt(job, refs, template, extra, base) {
         throw new Error('empty reply');
       } catch (e) {
         const m = e.message || String(e);
+        // credits/billing problems hit every model the same way, so stop right away
+        if (/402|Payment Required|prepayment|credits are depleted|billing/i.test(m)) {
+          why.push('Gemini credits used up: top up in Google AI Studio, or use a free-tier Gemini key');
+          noteGemini(false);
+          logLine(job, `ai prompt failed: ${m.slice(0, 200)}`);
+          if (base) return { prompt: String(base), fallback: true, reason: why[why.length - 1] };
+          throw new Error(why[why.length - 1]);
+        }
         const short = /PROHIBITED|SAFETY|blocked/i.test(m) ? 'Google blocked the images'
           : /429|quota|exhausted/i.test(m) ? 'free Gemini quota used up'
           : /503|overloaded|unavailable/i.test(m) ? 'Google overloaded'

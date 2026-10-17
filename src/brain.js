@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { config } from './config.js';
+import { noteGemini } from './alerts.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = readFileSync(join(__dirname, '..', 'prompts', 'system-prompt.md'), 'utf8')
@@ -157,7 +158,11 @@ const SAFETY_SETTINGS = [
 ].map((category) => ({ category, threshold: HarmBlockThreshold.BLOCK_NONE }));
 
 // ---------- provider: Gemini Flash (default, cheap+fast) ----------
+// When Gemini's billing is broken (402 "credits depleted") every model fails the same way. Skip it
+// for a while so each reply goes straight to the fallback instead of failing first.
+let geminiBlockedUntil = 0;
 async function decideGemini(system) {
+  if (Date.now() < geminiBlockedUntil) throw new Error('gemini skipped: billing/credits problem (rechecking every 10 min)');
   const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
   const generationConfig = {
     responseMimeType: 'application/json',
@@ -173,10 +178,17 @@ async function decideGemini(system) {
       const model = genAI.getGenerativeModel({ model: modelName, systemInstruction: system, generationConfig, safetySettings: SAFETY_SETTINGS });
       const res = await withRetry(() => model.generateContent('Continue the conversation now based on everything above.'));
       if (modelName !== config.gemini.model) console.warn(`[brain] used fallback model ${modelName}`);
+      noteGemini(true);
       return JSON.parse(res.response.text());
     } catch (e) {
       lastErr = e;
       console.warn(`[brain] model ${modelName} failed: ${String(e?.message || '').slice(0, 100)}`);
+      if (/402|Payment Required|prepayment|credits are depleted/i.test(String(e?.message || ''))) {
+        geminiBlockedUntil = Date.now() + 10 * 60 * 1000;
+        noteGemini(false);
+        console.warn('[brain] Gemini credits depleted: using the fallback model for the next 10 min');
+        break;
+      }
     }
   }
   throw lastErr;
@@ -198,7 +210,9 @@ async function decideOpenRouter(system) {
         Authorization: `Bearer ${config.openrouter.apiKey}`,
       },
       body: JSON.stringify({
-        model: config.openrouter.model,
+        // OpenRouter tries these in order when one is rate-limited or down (a single model
+        // getting 429s used to delay replies by minutes).
+        models: config.openrouter.models,
         temperature: 0.9,
         response_format: { type: 'json_object' },
         messages: [
