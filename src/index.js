@@ -1,6 +1,7 @@
 import { runCycle } from './loop.js';
 import { startDashboard } from './server.js';
 import { config } from './config.js';
+import { health } from './health.js';
 
 console.log('🤖 Fanvue AI chatbot starting...');
 console.log(`   reply model: ${config.llmProvider === 'anthropic' ? config.anthropic.model : config.gemini.model}`);
@@ -14,12 +15,18 @@ let running = false;
 async function tick() {
   if (running) return; // never overlap cycles
   running = true;
+  health.cycleStartedAt = Date.now();
   try {
     await runCycle();
+    health.lastOkAt = Date.now();
+    health.lastErr = null;
   } catch (e) {
     console.error('[main] cycle failed:', e.message);
+    health.lastErrAt = Date.now();
+    health.lastErr = e.message;
   } finally {
     running = false;
+    health.cycleStartedAt = null;
   }
 }
 

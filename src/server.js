@@ -11,6 +11,7 @@ import { decide } from './brain.js';
 import { applyEmojiPolicyStateful, splitIntoMessages } from './text.js';
 import { dynamicPrice } from './loop.js';
 import { bus } from './bus.js';
+import { health } from './health.js';
 import { mountReels } from './reels.js';
 import { mountRecreate } from './recreate.js';
 
@@ -18,6 +19,36 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(join(__dirname, '..', 'public')));
+
+// --- /health: public OK / DOWN page for an outside uptime monitor (UptimeRobot etc.) ---
+// Returns 200 "OK" or 503 "DOWN: <reason>". Reveals nothing private. The Supabase check is
+// cached for 60 s so frequent pings cost almost no egress.
+let sbCheck = { at: 0, ok: true, err: null };
+app.get('/health', async (_req, res) => {
+  const now = Date.now(), problems = [];
+  if (now - sbCheck.at > 60000) {
+    const { error } = await db.db.from('bot_settings').select('id').eq('id', 1).maybeSingle()
+      .then((r) => r, (e) => ({ error: e }));
+    const msg = error && (error.message || error.code || JSON.stringify(error));
+    sbCheck = { at: now, ok: !error, err: msg || null };
+  }
+  if (!sbCheck.ok) problems.push(`Supabase unreachable (${String(sbCheck.err || 'request failed').slice(0, 160)})`);
+
+  const ageMin = (t) => (t ? Math.round((now - t) / 60000) : null);
+  const running = health.cycleStartedAt && now - health.cycleStartedAt < 15 * 60000;
+  const lastOk = health.lastOkAt || 0;
+  const bootGrace = now - health.startedAt < 5 * 60000;
+  if (!running && !bootGrace && now - lastOk > 10 * 60000) {
+    problems.push(`bot loop has not completed a cycle in ${lastOk ? ageMin(lastOk) + ' min' : 'since start'}`
+      + (health.lastErr ? ` (last error: ${String(health.lastErr).slice(0, 160)})` : ''));
+  }
+  if (health.lastErr && /invalid_grant|unauthor|401|not connected|token/i.test(health.lastErr)) {
+    problems.push('Fanvue connection needs reconnecting (Disconnect, then Connect Fanvue)');
+  }
+  res.set('Cache-Control', 'no-store');
+  if (problems.length) return res.status(503).type('text').send('DOWN: ' + [...new Set(problems)].join(' | '));
+  res.type('text').send(`OK: Supabase reachable, bot loop last finished ${ageMin(lastOk) ?? 0} min ago`);
+});
 
 // --- tiny optional password gate (OAuth browser-redirect routes are exempt) ---
 app.use('/api', (req, res, next) => {
