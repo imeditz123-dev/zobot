@@ -498,7 +498,7 @@ function sse(){
   es.onopen=()=>{$('connState').textContent='● live';$('connState').className='ok'};
   es.onerror=()=>{$('connState').textContent='○ reconnecting…';$('connState').className='warn'};
   es.addEventListener('message',e=>{const m=JSON.parse(e.data);pushFeed(m);inboxOnMessage(m);});
-  es.addEventListener('fan',()=>{loadFans();});
+  es.addEventListener('fan',()=>{loadFansSoon();});
   es.addEventListener('activity',e=>onActivity(JSON.parse(e.data)));
 }
 
@@ -510,6 +510,14 @@ const initial=n=>((n||'?').trim().charAt(0)||'?').toUpperCase();
 const relTime=t=>{if(!t)return'';const s=(Date.now()-new Date(t))/1000;if(s<60)return'now';if(s<3600)return Math.floor(s/60)+'m';if(s<86400)return Math.floor(s/3600)+'h';return Math.floor(s/86400)+'d';};
 const roleLabel=r=>r==='bot'?'Bot':r==='creator'?'You':'';
 
+// A single bot reply updates the fan row several times; reload the inbox at most every 20 s
+// (new messages still appear instantly via the 'message' event).
+let fansSoonT=null,fansLastAt=0;
+function loadFansSoon(){
+  if(fansSoonT)return;
+  const wait=Math.max(0,20000-(Date.now()-fansLastAt));
+  fansSoonT=setTimeout(()=>{fansSoonT=null;fansLastAt=Date.now();loadFans();},wait);
+}
 async function loadFans(){
   FANS=await api('/inbox');
   renderInboxList();updateModePill();

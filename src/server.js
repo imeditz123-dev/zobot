@@ -281,14 +281,11 @@ function broadcast(event, payload) {
   for (const c of sseClients) c.write(data);
 }
 
-// Subscribe to Supabase Realtime once and fan out to dashboard clients.
-db.db
-  .channel('dashboard')
-  .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' },
-    (p) => broadcast('message', p.new))
-  .on('postgres_changes', { event: '*', schema: 'public', table: 'fans' },
-    (p) => broadcast('fan', p.new))
-  .subscribe((status) => console.log(`[dash] realtime: ${status}`));
+// Live dashboard updates. Every message/fan write happens in this process (db.js emits them), so
+// we forward those events directly instead of a 24/7 Supabase Realtime stream, which streamed
+// every row change out of Supabase and counted against the egress quota even with no one watching.
+bus.on('db:message', (m) => broadcast('message', m));
+bus.on('db:fan', (f) => broadcast('fan', f));
 
 // Live bot activity (reading / typing countdowns) -> browser.
 bus.on('activity', (a) => broadcast('activity', a));

@@ -6,7 +6,14 @@ import zlib from 'node:zlib';
 import fs from 'node:fs';
 import { db } from '../src/db.js';
 
-const GZ = 'C:/Users/Bhara/Downloads/db_cluster-23-09-2026@16-50-37.backup.gz';
+// Pass the backup path, or it uses the newest db_cluster-*.backup.gz in your Downloads folder.
+const DL = 'C:/Users/Bhara/Downloads';
+const GZ = process.argv[2] || DL + '/' + fs.readdirSync(DL)
+  .filter((f) => /^db_cluster-.*\.backup\.gz$/.test(f))
+  .map((f) => ({ f, t: fs.statSync(DL + '/' + f).mtimeMs }))
+  .sort((a, b) => b.t - a.t)[0]?.f;
+if (!GZ || GZ.endsWith('/undefined')) { console.error('No db_cluster-*.backup.gz found in Downloads'); process.exit(1); }
+console.log('Importing from', GZ);
 const sql = zlib.gunzipSync(fs.readFileSync(GZ)).toString('utf8');
 const lines = sql.split('\n');
 

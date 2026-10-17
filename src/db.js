@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { config } from './config.js';
+import { bus } from './bus.js';
 
 export const db = createClient(config.supabase.url, config.supabase.serviceRoleKey, {
   auth: { persistSession: false },
@@ -22,15 +23,38 @@ function cacheClearProgressions() {
 const PROG_TTL = 120000; // 2 min
 
 // --- Settings (the control panel) -------------------------------
+// Read on every 45 s cycle; only this process changes it (dashboard + bot share it), so a short
+// cache that is cleared on every save keeps behavior identical.
+const SETTINGS_TTL = 60000;
 export async function getSettings() {
+  const c = cacheGet('settings', SETTINGS_TTL);
+  if (c !== undefined) return { ...c };
   const { data, error } = await db.from('bot_settings').select('*').eq('id', 1).single();
   if (error) throw error;
-  return data;
+  return { ...cacheSet('settings', data) };
 }
 
 export async function updateSettings(fields) {
   const { error } = await db.from('bot_settings').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', 1);
   if (error) throw error;
+  const c = _cache.get('settings');
+  // the per-cycle heartbeat only touches last_cycle_at: patch the cached copy instead of re-reading
+  if (c && Object.keys(fields).every((k) => k === 'last_cycle_at')) c.v = { ...c.v, ...fields };
+  else _cache.delete('settings');
+}
+
+// --- Fan row cache (biggest egress saver) -----------------------
+// The loop looks at up to 400 chats every 45 s. Re-downloading every full fan row each cycle
+// was the main Supabase egress drain. All fan writes go through this file in this same process
+// (bot + dashboard), so a write-through cache stays correct; entries still refresh every 6 h
+// (only matters for edits made directly in the Supabase table editor).
+const FAN_TTL = 6 * 60 * 60 * 1000;
+const _fans = new Map();   // uuid -> { t, v }
+const fanGet = (uuid) => { const e = _fans.get(uuid); return e && Date.now() - e.t < FAN_TTL ? e.v : undefined; };
+const fanSet = (row) => { if (row?.uuid) _fans.set(row.uuid, { t: Date.now(), v: row }); return row; };
+function fanPatch(uuid, fields) {
+  const e = _fans.get(uuid);
+  if (e) e.v = { ...e.v, ...fields };          // keep the original timestamp so it still refreshes
 }
 
 // --- Fans -------------------------------------------------------
@@ -49,26 +73,43 @@ export async function upsertFan(uuid, fields = {}) {
     .select()
     .single();
   if (error) throw error;
-  return data;
+  bus.emit('db:fan', { uuid });
+  return fanSet(data);
 }
 
 export async function getFan(uuid) {
+  const c = fanGet(uuid);
+  if (c !== undefined) return { ...c };
   const { data } = await db.from('fans').select('*').eq('uuid', uuid).maybeSingle();
+  if (data) fanSet(data);
   return data;
 }
 
-// Batched fan lookup -> Map(uuid -> fan). One query for a whole page of chats.
+// Batched fan lookup -> Map(uuid -> fan). Only fans not already cached are fetched.
+// Fans that don't exist yet are not cached (so a new sub is picked up on the next check).
 export async function getFansByUuids(uuids) {
   const map = new Map();
   if (!uuids || uuids.length === 0) return map;
-  const { data } = await db.from('fans').select('*').in('uuid', uuids);
-  for (const f of data || []) map.set(f.uuid, f);
+  const missing = [];
+  for (const u of uuids) { const c = fanGet(u); if (c !== undefined) map.set(u, { ...c }); else missing.push(u); }
+  if (missing.length) {
+    const { data } = await db.from('fans').select('*').in('uuid', missing);
+    for (const f of data || []) map.set(f.uuid, { ...fanSet(f) });
+  }
   return map;
 }
 
 export async function updateFan(uuid, fields) {
   const { error } = await db.from('fans').update(fields).eq('uuid', uuid);
   if (error) throw error;
+  fanPatch(uuid, fields);
+  bus.emit('db:fan', { uuid });
+}
+
+// For writes that bypass updateFan (bulk edits): drop cached copies so they are re-read.
+export function forgetFans(uuids) {
+  if (!uuids) _fans.clear();
+  else for (const u of uuids) _fans.delete(u);
 }
 
 // --- Inbox: most recently ACTIVE chats first (scales past 1000+ fans) -------
@@ -102,16 +143,30 @@ export async function inboxData(limit = 250) {
 }
 
 // --- Messages (memory) ------------------------------------------
+// Fanvue message uuids already stored by this process. The loop sees each chat's latest message
+// every 45 s; without this it re-sent the same message to Supabase hundreds of times a day.
+const _logged = new Set();
+function rememberLogged(u) {
+  _logged.add(u);
+  if (_logged.size > 20000) _logged.delete(_logged.values().next().value);
+}
+const MSG_COLS = 'fan_uuid, role, content, created_at';
 export async function logMessage(fan_uuid, role, content, fanvue_message_uuid = null, created_at = null) {
   const row = { fan_uuid, role, content };
   if (created_at) row.created_at = created_at;
+  let data, error;
   // Idempotent when a Fanvue uuid is present (unique index) so burst-logging can't crash.
   if (fanvue_message_uuid) {
+    if (_logged.has(fanvue_message_uuid)) return;
     row.fanvue_message_uuid = fanvue_message_uuid;
-    await db.from('messages').upsert(row, { onConflict: 'fanvue_message_uuid', ignoreDuplicates: true });
+    ({ data, error } = await db.from('messages')
+      .upsert(row, { onConflict: 'fanvue_message_uuid', ignoreDuplicates: true }).select(MSG_COLS));
+    if (!error) rememberLogged(fanvue_message_uuid);
   } else {
-    await db.from('messages').insert(row);
+    ({ data } = await db.from('messages').insert(row).select(MSG_COLS));
   }
+  // only genuinely new rows come back; tell the dashboard (replaces Supabase Realtime, no egress)
+  for (const m of data || []) bus.emit('db:message', m);
 }
 
 // All media UUIDs this fan has already received, and which were purchased.

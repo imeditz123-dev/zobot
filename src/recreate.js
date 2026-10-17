@@ -95,6 +95,40 @@ function publicBase(req) {
   return `${proto}://${req.get('host')}`;
 }
 const fileUrl = (req, token) => (token ? `${publicBase(req)}/rf/${token}` : null);
+
+// Library images live in Supabase Storage. Every generation used to make WaveSpeed (and Gemini)
+// download them from Supabase again, which counts toward its egress quota. Keep one copy on
+// Railway's disk and hand out that link instead (Supabase is read once per image per deploy).
+const REF_CACHE = join(WORK_ROOT, 'refcache');
+const refTokens = new Map();   // supabase url -> /rf token
+async function cachedRef(url) {
+  if (refTokens.has(url) && files.has(refTokens.get(url)) && existsSync(files.get(refTokens.get(url)).path)) return refTokens.get(url);
+  await mkdir(REF_CACHE, { recursive: true });
+  const p = join(REF_CACHE, randomBytes(8).toString('hex') + '.jpg');
+  const up = await fetch(url);
+  if (!up.ok) throw new Error(`could not load reference image (HTTP ${up.status})`);
+  await pipeline(Readable.fromWeb(up.body), createWriteStream(p));
+  const token = registerFile(p, null);
+  refTokens.set(url, token);
+  return token;
+}
+// Swap Supabase library links for our cached copies (other links pass through unchanged).
+async function localRefUrls(req, urls) {
+  const sb = String(config.supabase.url || '').replace(/\/+$/, '');
+  return Promise.all(urls.map(async (u) => {
+    if (!sb || !u.startsWith(sb)) return u;
+    try { return fileUrl(req, await cachedRef(u)); } catch { return u; }
+  }));
+}
+async function readRef(url) {
+  const sb = String(config.supabase.url || '').replace(/\/+$/, '');
+  if (sb && url.startsWith(sb)) {
+    try { const f = files.get(await cachedRef(url)); return { buf: await readFile(f.path), type: 'image/jpeg' }; } catch {}
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return { buf: Buffer.from(await res.arrayBuffer()), type: res.headers.get('content-type') || 'image/jpeg' };
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -501,11 +535,10 @@ async function writePrompt(job, refs, template, extra, base) {
   const imgParts = [];
   const off = isImg ? 2 : 1;   // image mode: Image 1 is the reference photo, picks start at Image 2
   for (const [i, r] of refs.entries()) {
-    const res = await fetch(r.url);
-    if (!res.ok) throw new Error(`could not load reference ${i + 1}`);
-    const buf = Buffer.from(await res.arrayBuffer());
+    let ref;
+    try { ref = await readRef(String(r.url)); } catch { throw new Error(`could not load reference ${i + 1}`); }
     imgParts.push({ text: `Image ${i + off} (shows: ${r.role || 'reference'}):` });
-    imgParts.push({ inlineData: { mimeType: res.headers.get('content-type') || 'image/jpeg', data: buf.toString('base64') } });
+    imgParts.push({ inlineData: { mimeType: ref.type, data: ref.buf.toString('base64') } });
   }
   const frameParts = [];
   if (isImg) {
@@ -678,7 +711,7 @@ export function mountRecreate(app) {
     const prompt = String(b.prompt || '').trim();
     if (!prompt) return res.status(400).json({ error: 'write a prompt first' });
     const refUrls = (Array.isArray(b.refUrls) ? b.refUrls : []).filter((u) => /^https:\/\//.test(u)).slice(0, M.max - 1);
-    const images = [fileUrl(req, job.scene.token), ...refUrls];
+    const images = [fileUrl(req, job.scene.token), ...await localRefUrls(req, refUrls)];
     const resolution = M.res.includes(b.resolution) ? b.resolution : (M.res[0] || null);
     const quality = M.quality && ['low', 'medium', 'high'].includes(b.quality) ? b.quality : (M.quality ? 'medium' : null);
     const aspect = M.aspect && IMG_ASPECTS.includes(b.aspect_ratio) ? b.aspect_ratio : null;   // null = match Image 1
@@ -761,7 +794,7 @@ export function mountRecreate(app) {
     const input = {
       prompt,
       reference_videos: [fileUrl(req, clip.token)],
-      ...(refUrls.length ? { reference_images: refUrls } : {}),
+      ...(refUrls.length ? { reference_images: await localRefUrls(req, refUrls) } : {}),
       resolution, aspect_ratio: aspect, duration,
       generate_audio: b.generate_audio !== false,
       enable_prompt_expansion: Boolean(b.enable_prompt_expansion),
