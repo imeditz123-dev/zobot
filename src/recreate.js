@@ -824,6 +824,48 @@ export function mountRecreate(app) {
   });
 
   // Download a finished result through us (lets the phone save it). Only our own outputs.
+  // ---- missed renders: WaveSpeed keeps every result for 7 days, even if this app restarted ----
+  const MODEL_LABEL = {
+    [WAN_MODEL]: 'Wan 3.0 video', 'alibaba/wan-3.0/reference-to-video': 'Wan 3.0 video',
+    ...Object.fromEntries(Object.values(IMAGE_MODELS).map((m) => [m.path, m.label])),
+  };
+  const wsKey = () => process.env.WAVESPEED_API_KEY || '';
+  r.get('/wavespeed-history', async (_req, res) => {
+    try {
+      const up = await fetch('https://api.wavespeed.ai/api/v3/predictions', {
+        method: 'POST', headers: { Authorization: `Bearer ${wsKey()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ page: 1, page_size: 60 }),
+      });
+      const j = await up.json().catch(() => ({}));
+      if (!up.ok) throw new Error(`WaveSpeed ${up.status}: ${JSON.stringify(j).slice(0, 200)}`);
+      const items = (j.data?.items || []).filter((p) => MODEL_LABEL[p.model]).map((p) => ({
+        id: p.id, model: MODEL_LABEL[p.model], status: p.status, at: p.created_at,
+        kind: /video/.test(p.model) ? 'video' : 'image', hasOutput: Boolean((p.outputs || [])[0]),
+      }));
+      res.json({ items });
+    } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); }
+  });
+  // Fetch one WaveSpeed result, strip its metadata like any other result, and serve it from here.
+  r.post('/recover', async (req, res) => {
+    const id = String(req.body?.id || '');
+    if (!/^[a-f0-9]{16,64}$/.test(id)) return res.status(400).json({ error: 'bad id' });
+    try {
+      const up = await fetch(`https://api.wavespeed.ai/api/v3/predictions/${id}/result`, { headers: { Authorization: `Bearer ${wsKey()}` } });
+      const j = await up.json().catch(() => ({}));
+      const d = j.data || j;
+      const out = (d.outputs || [])[0];
+      if (!up.ok || !out) return res.status(400).json({ error: d.status === 'processing' || d.status === 'created' ? 'still rendering, try again in a minute' : `no result (${d.status || up.status})` });
+      const job = makeJob();
+      await mkdir(job.dir, { recursive: true });
+      const label = MODEL_LABEL[d.model] || 'render';
+      const gen = { id: randomBytes(6).toString('hex'), status: 'running', url: null, error: null, startedAt: Date.now(),
+        params: { kind: /video/.test(d.model || '') ? 'video' : 'image', model: label, recovered: true } };
+      job.gens.push(gen);
+      await finishGen(job, gen, req, out);
+      res.json({ url: gen.url, clean: gen.clean, params: gen.params, genId: gen.id });
+    } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); }
+  });
+
   r.get('/save', async (req, res) => {
     const u = String(req.query.u || '');
     // our own cleaned file: stream it straight from disk

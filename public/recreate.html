@@ -275,6 +275,8 @@
 <!-- ============ HISTORY ============ -->
 <div class="card m-work">
   <div class="step">Results <button class="ghost" id="clearHist">clear</button></div>
+  <button class="wide sec" id="missedBtn" style="margin-top:0">🔎 Find renders I missed (last 7 days)</button>
+  <div class="hist" id="missed"></div>
   <div class="hist" id="hist"><div class="status">Your finished videos and images show up here, already cleaned of AI metadata. Save them within 24 hours (links expire, and a redeploy clears them sooner).</div></div>
 </div>
 
@@ -1068,7 +1070,7 @@ const savedGenIds = new Set(JSON.parse(store.get('recreate_seen','[]') || '[]'))
 function saveLink(url) { return `/api/recreate/save?u=${encodeURIComponent(url)}&pass=${encodeURIComponent(pass())}`; }
 function resultHtml(g, live) {
   const p = g.params || {}, isImg = p.kind === 'image';
-  const meta = `${new Date(g.at || g.startedAt).toLocaleString()} · ${isImg ? esc(p.model) + ' ' : ''}${p.resolution || ''} ${p.aspect_ratio || ''} ${p.duration ? p.duration + 's' : ''}${p.cost ? ' · $' + p.cost : ''}`;
+  const meta = `${new Date(g.at || g.startedAt).toLocaleString()} · ${p.model && (isImg || p.recovered) ? esc(p.model) + ' ' : ''}${p.recovered ? '(recovered) ' : ''}${p.resolution || ''} ${p.aspect_ratio || ''} ${p.duration ? p.duration + 's' : ''}${p.cost ? ' · $' + p.cost : ''}`;
   const c = g.clean;
   const badge = !c ? '' : c.ok
     ? `<div class="status ok" style="margin:0 0 4px">🧹 All metadata removed and verified clean${c.removed?.length ? ` (removed: ${esc(c.removed.join(', '))})` : ''}</div>`
@@ -1077,7 +1079,7 @@ function resultHtml(g, live) {
     ${isImg ? `<img class="result" src="${g.url}" alt="" loading="lazy">` : `<video class="result" src="${g.url}" playsinline controls loop preload="metadata"></video>`}
     <div class="links">
       <a href="${g.url}" target="_blank" rel="noopener">▶ Open</a>
-      ${live ? `<a href="${saveLink(g.url)}">⬇ Download</a>` : ''}
+      ${live || /\/rf\//.test(g.url || '') ? `<a href="${saveLink(g.url)}">⬇ Download</a>` : ''}
       <button data-copy="${g.url}">🔗 Copy</button>
     </div>
     ${live ? `<div class="status">${isImg ? 'iPhone: press and hold the image, then Save to Photos.' : 'iPhone: tap Open, then Share → Save Video to put it in Photos.'}</div>` : ''}</div>`;
@@ -1124,7 +1126,39 @@ function renderHistory() {
   $('hist').innerHTML = h.map((g) => resultHtml(g, false)).join('');
   bindCopy($('hist'));
 }
-$('clearHist').onclick = () => { if (confirm('Clear your results list on this phone? (Videos you already saved are not affected.)')) { store.set('recreate_history','[]'); $('hist').innerHTML = '<div class="status">Cleared.</div>'; } };
+// ---- missed renders: anything WaveSpeed finished while this page was closed or the app restarted ----
+const recoveredIds = new Set(JSON.parse(store.get('recreate_recovered','[]') || '[]'));
+$('missedBtn').onclick = async () => {
+  $('missedBtn').disabled = true;
+  $('missed').innerHTML = '<div class="status"><span class="spin"></span>Checking WaveSpeed…</div>';
+  try {
+    const { items } = await api('/wavespeed-history');
+    if (!items.length) { $('missed').innerHTML = '<div class="status">Nothing in the last 7 days.</div>'; return; }
+    $('missed').innerHTML = items.map((p) => `<div class="hitem"><div class="meta">${esc(new Date(p.at).toLocaleString())} · ${esc(p.model)}</div>
+      ${p.hasOutput
+        ? `<button class="wide sec" style="margin-top:4px" data-rec="${esc(p.id)}">${recoveredIds.has(p.id) ? '✓ Already got it, get it again' : '⬇ Get clean copy'}</button>`
+        : `<div class="status ${p.status === 'failed' ? 'err' : ''}">${p.status === 'failed' ? '❌ This render failed' : '⏳ Still rendering, check again in a minute'}</div>`}
+      <div class="status" id="rec_${esc(p.id)}"></div></div>`).join('');
+    $('missed').querySelectorAll('[data-rec]').forEach((b) => b.onclick = () => recoverRender(b.dataset.rec, b));
+  } catch (e) { $('missed').innerHTML = `<div class="status err">${esc(e.message)}</div>`; }
+  finally { $('missedBtn').disabled = false; }
+};
+async function recoverRender(id, btn) {
+  btn.disabled = true;
+  setStatus('rec_' + id, '<span class="spin"></span>Downloading and removing AI metadata…');
+  try {
+    const r = await api('/recover', { id });
+    const h = JSON.parse(store.get('recreate_history','[]') || '[]');
+    h.unshift({ url: r.url, at: Date.now(), params: r.params, clean: r.clean, prompt: '' });
+    store.set('recreate_history', JSON.stringify(h.slice(0, 40)));
+    recoveredIds.add(id); store.set('recreate_recovered', JSON.stringify([...recoveredIds].slice(-200)));
+    renderHistory();
+    setStatus('rec_' + id, '✅ Added to your Results below.', 'ok');
+    btn.textContent = '✓ Already got it, get it again';
+  } catch (e) { setStatus('rec_' + id, esc(e.message), 'err'); }
+  btn.disabled = false;
+}
+$('clearHist').onclick =() => { if (confirm('Clear your results list on this phone? (Videos you already saved are not affected.)')) { store.set('recreate_history','[]'); $('hist').innerHTML = '<div class="status">Cleared.</div>'; } };
 
 // ================= boot =================
 $('scUrl').textContent = location.origin + '/recreate.html?url=';
