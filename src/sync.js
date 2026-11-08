@@ -80,6 +80,7 @@ export async function runSync() {
     console.error('[sync] failed:', e.message);
   } finally {
     syncStatus.running = false;
+    store.resetInbox();   // pick up the bulk-synced messages on the next inbox view
   }
   return syncStatus;
 }

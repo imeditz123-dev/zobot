@@ -115,31 +115,45 @@ export function forgetFans(uuids) {
 // --- Inbox: most recently ACTIVE chats first (scales past 1000+ fans) -------
 // Driven by recent messages so brand-new subscribers show instantly at the top,
 // regardless of how many total fans you have.
+// The dashboard inbox is kept IN MEMORY. It used to re-download ~700 messages + 250 fan profiles
+// on every refresh (up to 3x a minute while the bot was busy), which is what kept blowing the free
+// Supabase egress quota. Now: one load, then every new message is added as it is logged (all
+// message writes go through logMessage in this process). A full reload happens at most every
+// 30 min, and only while someone has the dashboard open.
+let _inbox = null;                 // newest-first [{ fan_uuid, role, content, created_at }]
+let _inboxAt = 0;
+const INBOX_KEEP = 700, INBOX_RELOAD_MS = 30 * 60 * 1000;
+const INBOX_FAN_FIELDS = ['uuid', 'display_name', 'known_name', 'status', 'bot_enabled', 'relationship_stage', 'interest_level',
+  'total_spend_cents', 'interests', 'summary', 'key_facts', 'current_step', 'last_seen_at', 'human_takeover_until'];
+bus.on('db:message', (m) => {
+  if (!_inbox) return;
+  _inbox.unshift(m);
+  if (_inbox.length > INBOX_KEEP) _inbox.length = INBOX_KEEP;
+});
+export function resetInbox() { _inbox = null; }   // after a bulk sync
 export async function inboxData(limit = 250) {
-  // Scan only the most recent messages to find the most-active fans (newest first). This is a
-  // DASHBOARD display query only — it does NOT affect which fans the bot replies to (that is
-  // driven by Fanvue's live chat list). Capped low to keep egress down; anyone who just messaged
-  // is in the newest rows, so they still show at the top.
-  const { data: msgs } = await db
-    .from('messages')
-    .select('fan_uuid, role, content, created_at')
-    .order('created_at', { ascending: false })
-    .limit(700);
+  // DASHBOARD display only: it does NOT affect which fans the bot replies to (that is driven by
+  // Fanvue's live chat list).
+  if (!_inbox || Date.now() - _inboxAt > INBOX_RELOAD_MS) {
+    const { data: msgs } = await db
+      .from('messages')
+      .select('fan_uuid, role, content, created_at')
+      .order('created_at', { ascending: false })
+      .limit(INBOX_KEEP);
+    _inbox = msgs || [];
+    _inboxAt = Date.now();
+  }
   const order = [];
   const latest = new Map();
-  for (const m of msgs || []) {
+  for (const m of _inbox) {
     if (!latest.has(m.fan_uuid)) { latest.set(m.fan_uuid, m); order.push(m.fan_uuid); }
   }
   const uuids = order.slice(0, limit);
   if (uuids.length === 0) return [];
-  const { data: fans } = await db
-    .from('fans')
-    .select('uuid, display_name, known_name, status, bot_enabled, relationship_stage, interest_level, total_spend_cents, interests, summary, key_facts, current_step, last_seen_at, human_takeover_until')
-    .in('uuid', uuids);
-  const byUuid = new Map((fans || []).map((f) => [f.uuid, f]));
+  const fans = await getFansByUuids(uuids);       // served from the fan cache after the first time
   return uuids
-    .map((u) => byUuid.get(u) && ({ ...byUuid.get(u), last: latest.get(u) }))
-    .filter(Boolean);
+    .filter((u) => fans.has(u))
+    .map((u) => ({ ...Object.fromEntries(INBOX_FAN_FIELDS.map((k) => [k, fans.get(u)[k]])), last: latest.get(u) }));
 }
 
 // --- Messages (memory) ------------------------------------------
