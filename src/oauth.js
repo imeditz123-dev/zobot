@@ -66,6 +66,7 @@ async function saveTokens(tok) {
   if (tok.refresh_token) row.refresh_token = tok.refresh_token; // rotate when provided
   const { error } = await db.from('fanvue_auth').upsert(row, { onConflict: 'id' });
   if (error) throw error;
+  authCache = { ...(authCache || {}), ...row }; authCacheAt = Date.now();
 }
 
 export async function completeLogin(code, state) {
@@ -83,18 +84,29 @@ export async function completeLogin(code, state) {
   return tok;
 }
 
+// The token row is cached in memory: it used to be re-read from Supabase before EVERY Fanvue
+// call (~3 per second, millions a month), which alone blew the free egress quota. Only this
+// process writes it (saveTokens / disconnect update the cache), so the copy is always current.
+let authCache = null, authCacheAt = 0;
+const AUTH_TTL = 10 * 60 * 1000;
 async function getAuthRow() {
+  if (authCache && Date.now() - authCacheAt < AUTH_TTL) return authCache;
   const { data } = await db.from('fanvue_auth').select('*').eq('id', 1).maybeSingle();
-  return data;
+  authCache = data || null; authCacheAt = Date.now();
+  return authCache;
 }
 
+// One refresh at a time (parallel replies would otherwise all refresh at once).
+let refreshing = null;
 async function refresh(refresh_token) {
-  const tok = await postToken({
-    grant_type: 'refresh_token',
-    refresh_token,
-  });
-  await saveTokens(tok);
-  return tok.access_token;
+  if (!refreshing) {
+    refreshing = (async () => {
+      const tok = await postToken({ grant_type: 'refresh_token', refresh_token });
+      await saveTokens(tok);
+      return tok.access_token;
+    })().finally(() => { refreshing = null; });
+  }
+  return refreshing;
 }
 
 /** Returns a valid access token, refreshing if needed. null if not connected. */
@@ -117,4 +129,5 @@ export async function disconnect() {
   await db.from('fanvue_auth').update({
     access_token: null, refresh_token: null, scope: null, expires_at: null, connected_at: null,
   }).eq('id', 1);
+  authCache = null; authCacheAt = 0;
 }

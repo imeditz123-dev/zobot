@@ -198,6 +198,7 @@ export async function refreshChatMessages(userUuid, pages = 2) {
     }));
     if (rows.length) {
       await db.from('messages').upsert(rows, { onConflict: 'fanvue_message_uuid', ignoreDuplicates: true });
+      store.forgetLoggedFor(userUuid);
     }
     if (!hasMore(res)) break;
     await sleep(120);

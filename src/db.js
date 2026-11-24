@@ -170,6 +170,7 @@ export async function logMessage(fan_uuid, role, content, fanvue_message_uuid = 
   if (created_at) row.created_at = created_at;
   let data, error;
   // Idempotent when a Fanvue uuid is present (unique index) so burst-logging can't crash.
+  if (fanvue_message_uuid) _botSent.get(fan_uuid)?.add(fanvue_message_uuid);   // same rows the query returns
   if (fanvue_message_uuid) {
     if (_logged.has(fanvue_message_uuid)) return;
     row.fanvue_message_uuid = fanvue_message_uuid;
@@ -221,13 +222,20 @@ export async function recentBotMessages(fan_uuid, limit = 8) {
   return (data || []).map((r) => r.content).filter(Boolean);
 }
 
+// Fanvue uuids of messages already logged for a fan (what botSentUuids always returned). Loaded once per fan, then kept up to date by
+// logMessage (every bot message is logged by this process). Was re-read millions of times.
+const _botSent = new Map();   // fan_uuid -> Set
+export function forgetLoggedFor(fan_uuid) { _botSent.delete(fan_uuid); }   // after a bulk sync
 export async function botSentUuids(fan_uuid) {
-  const { data } = await db
+  if (_botSent.has(fan_uuid)) return _botSent.get(fan_uuid);
+  const { data, error } = await db
     .from('messages')
     .select('fanvue_message_uuid')
     .eq('fan_uuid', fan_uuid)
     .not('fanvue_message_uuid', 'is', null);
-  return new Set((data || []).map((r) => r.fanvue_message_uuid));
+  const set = new Set((data || []).map((r) => r.fanvue_message_uuid));
+  if (!error) _botSent.set(fan_uuid, set);
+  return set;
 }
 
 // --- PPV --------------------------------------------------------
