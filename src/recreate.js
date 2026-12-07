@@ -637,6 +637,7 @@ setInterval(async () => {
   for (const [id, job] of jobs) {
     if (job.createdAt > cutoff) continue;
     if (job.gens.some((g) => g.status === 'running' || g.status === 'cleaning')) continue;
+    if (job.shop?.busy) continue;                      // TikTok Shop job still generating
     // cleaned results stay downloadable for 24 h (a redeploy also clears them, so save promptly)
     if (job.gens.some((g) => g.status === 'done') && job.createdAt > Date.now() - 24 * 3600 * 1000) continue;
     jobs.delete(id);
@@ -647,6 +648,9 @@ setInterval(async () => {
 
 // ================================================================ routes
 export const _forTests = { makeJob, finishGen };
+// Shared with the TikTok Shop section (src/shop.js): same jobs, downloader, file serving and cleaner.
+export const core = { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe,
+  getEncoderArgs, processDownload, finishGen, WORK_ROOT };
 
 export function mountRecreate(app) {
   const r = express.Router();

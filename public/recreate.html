@@ -104,6 +104,18 @@
   body[data-mode="landing"] .m-video, body[data-mode="landing"] .m-image, body[data-mode="landing"] .m-work { display:none !important; }
   body[data-mode="video"] .m-image, body[data-mode="video"] .m-landing { display:none !important; }
   body[data-mode="image"] .m-video, body[data-mode="image"] .m-landing { display:none !important; }
+  body[data-mode="landing"] .m-shop, body[data-mode="video"] .m-shop, body[data-mode="image"] .m-shop { display:none !important; }
+  body[data-mode="shop"] .m-video, body[data-mode="shop"] .m-image, body[data-mode="shop"] .m-landing, body[data-mode="shop"] .m-noshop { display:none !important; }
+  /* TikTok Shop */
+  .scene { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:8px; margin-top:10px; }
+  .scene.off { opacity:.45; }
+  .scene .shead { grid-column:1 / -1; display:flex; justify-content:space-between; align-items:center; font-size:13px; }
+  .scene .cell { position:relative; aspect-ratio:9/16; background:#000; border-radius:8px; overflow:hidden; display:grid; place-items:center; color:var(--mut); font-size:11px; text-align:center; }
+  .scene .cell img, .scene .cell video { width:100%; height:100%; object-fit:cover; display:block; }
+  .scene .cell .tag { position:absolute; left:4px; top:4px; background:rgba(0,0,0,.7); color:#fff; padding:1px 6px; border-radius:6px; font-size:10px; }
+  .scene textarea { grid-column:1 / -1; min-height:54px; font-size:13px; padding:8px; }
+  .scene .sbtns { grid-column:1 / -1; display:flex; gap:6px; } .scene .sbtns button { flex:1; padding:8px; font-size:13px; }
+  .brow { background:#0e121a; border:1px solid var(--line); border-radius:10px; padding:8px 10px; margin-top:8px; font-size:13px; }
   img.result { width:100%; border-radius:12px; border:1px solid var(--line); background:#000; display:block; margin-top:8px; }
   img.scene { max-width:100%; max-height:58vh; border-radius:12px; display:block; margin:10px auto 0; }
 </style>
@@ -121,6 +133,8 @@
     <span>TikTok / IG / X link → trim & crop → your model → Wan 3.0 video</span></button>
   <button class="choice" id="goImage"><span class="big">🖼️</span><b>Recreate an image</b>
     <span>Reference photo → your face / body / outfit → Nano Banana Pro, GPT Image 2 or Wan 2.7 Edit</span></button>
+  <button class="choice" id="goShop"><span class="big">🛍️</span><b>TikTok Shop recreate</b>
+    <span>Shop video link → same scenes with your model + the product → Kling / Wan / Seedance, batch ready</span></button>
 </div>
 
 <!-- ============ IMAGE 1. REFERENCE PHOTO ============ -->
@@ -195,9 +209,31 @@
   <div class="status" id="editStatus"></div>
 </div>
 
+<!-- ============ TIKTOK SHOP ============ -->
+<div class="card m-shop" id="s1">
+  <div class="step">1 · TikTok Shop video <small id="sJobInfo"></small></div>
+  <input type="url" id="sUrl" placeholder="TikTok Shop video link" autocomplete="off" />
+  <div class="row" style="margin-top:8px">
+    <button class="sec grow" id="sPaste">📋 Paste</button>
+    <button class="grow" id="sGet">Get video</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button class="sec grow" id="sUploadBtn">⬆️ Upload from phone</button>
+    <input type="file" id="sFile" accept="video/*" class="hidden" />
+  </div>
+  <video id="sVid" class="result hidden" playsinline controls muted></video>
+  <div class="status" id="sSrcStatus"></div>
+  <details style="margin-top:8px"><summary>📦 Batch: many links at once (runs everything automatically)</summary>
+    <textarea id="sBatch" placeholder="One link per line"></textarea>
+    <button class="wide" id="sBatchGo">⚡ Make all with my settings</button>
+    <div class="status">Uses your picks in step 2 and settings in step 3. Each video costs roughly what step 3 shows per 15s.</div>
+    <div id="sBatchList"></div>
+  </details>
+</div>
+
 <!-- ============ 3. REFERENCES ============ -->
 <div class="card m-work" id="c3">
-  <div class="step"><span><span class="m-video">3</span><span class="m-image">2</span> · Your model</span> <small id="pickHint">tap in order: Image 1, 2, 3…</small></div>
+  <div class="step"><span><span class="m-video">3</span><span class="m-image">2</span><span class="m-shop">2</span> · Your model</span> <small id="pickHint">tap in order: Image 1, 2, 3…</small></div>
   <div class="chips" id="roleFilter"></div>
   <div class="grid" id="grid"></div>
   <div class="picked" id="picked"></div>
@@ -218,7 +254,7 @@
 </div>
 
 <!-- ============ 4. PROMPT ============ -->
-<div class="card locked m-work" id="c4">
+<div class="card locked m-work m-noshop" id="c4">
   <div class="step"><span><span class="m-video">4</span><span class="m-image">3</span> · Prompt</span></div>
   <div class="chips" id="tplChips"></div>
   <label>Outfit</label>
@@ -270,6 +306,39 @@
   <button class="wide" id="imgGenBtn">🖼️ Generate image</button>
   <div class="status" id="imgGenStatus"></div>
   <div class="hist" id="imgLive"></div>
+</div>
+
+<div class="card m-shop" id="s2">
+  <div class="step">3 · Settings</div>
+  <label>Image model (makes each scene with your model)</label>
+  <div class="chips" id="sStillChips"></div>
+  <label>Image quality</label>
+  <div class="chips" id="sStillResChips"></div>
+  <label>Outfit</label>
+  <div class="chips" id="sOutfitChips"></div>
+  <input type="text" id="sOutfit" class="hidden" placeholder="e.g. white ribbed crop top and low-rise jeans" style="margin-top:8px" />
+  <label style="margin-top:12px"><input type="checkbox" id="sNoText" checked /> Remove all text, captions, stickers and emojis</label>
+  <label>Video model</label>
+  <div class="chips" id="sVidChips"></div>
+  <div id="sResWrap"><label>Video resolution</label><div class="chips" id="sResChips"></div></div>
+  <label>Sound</label>
+  <div class="chips" id="sSoundChips"></div>
+  <div class="status" id="sSoundNote"></div>
+  <div class="cost" id="sCost"></div>
+</div>
+
+<div class="card m-shop locked" id="s3">
+  <div class="step">4 · Scenes <small id="sStep"></small></div>
+  <button class="wide" id="sAnalyze" style="margin-top:0">🔍 Find scenes + product (free)</button>
+  <div id="sProduct"></div>
+  <div id="sScenes"></div>
+  <div class="row" style="margin-top:10px">
+    <button class="grow" id="sStills">🖼️ Make stills</button>
+    <button class="grow" id="sVideos">🎬 Make video</button>
+  </div>
+  <div class="status" id="sStatus"></div>
+  <div class="log hidden" id="sLog"></div>
+  <div class="hist" id="sFinal"></div>
 </div>
 
 <!-- ============ HISTORY ============ -->
@@ -1051,18 +1120,279 @@ function setMode(m) {
   document.body.dataset.mode = m;
   $('subLine').textContent = m === 'video' ? 'Link → trim & crop → your model → Wan 3.0'
     : m === 'image' ? 'Reference photo → your model → Nano Banana Pro / GPT Image 2 / Wan 2.7'
+    : m === 'shop' ? 'Shop video → same scenes with your model + the product'
     : 'What do you want to make?';
-  $('pickHint').textContent = m === 'image' ? 'tap in order: Image 2, 3, 4… (Image 1 = the photo)' : 'tap in order: Image 1, 2, 3…';
+  $('pickHint').textContent = m === 'image' ? 'tap in order: Image 2, 3, 4… (Image 1 = the photo)' : m === 'shop' ? 'pick your face + hair photos' : 'tap in order: Image 1, 2, 3…';
   $('autoBtn').textContent = m === 'image' ? '✨ AI version (looks at the photo, free)' : '✨ AI version (looks at clip, free)';
   if (m === 'image') { $('c4').classList.toggle('locked', !imgJobId); buildImgGen(); }
   if (m === 'video') { $('c4').classList.toggle('locked', !job?.src); if (!qs.get('url')) tryAutoClipboard(); }
+  if (m === 'shop') { buildShopSettings(); if (sJobId && !sJob) sPoll(); sBatchPoll(); }
   setStatus('promptStatus', '');
   buildTpl(); renderGrid(); refreshPrompt();
   window.scrollTo(0, 0);
 }
 $('goVideo').onclick = () => setMode('video');
 $('goImage').onclick = () => setMode('image');
+$('goShop').onclick = () => setMode('shop');
 $('homeBtn').onclick = () => setMode('landing');
+
+// ================= TIKTOK SHOP =================
+async function shopApi(path, body) {
+  const res = await fetch('/api/shop' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type':'application/json', 'x-dash-pass': pass() },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new Error('Wrong or missing dashboard password (bottom of page)');
+  if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status));
+  return j;
+}
+let SCONF = null, sJobId = store.get('shop_job') || null, sJob = null, sPollT = null, sSceneSig = '';
+const sOpt = Object.assign({ stillModel:'nano', stillRes:'1k', outfitMode:'auto', outfit:'', removeText:true, videoModel:'kling26pro', resolution:'720p', sound:false },
+  (() => { try { return JSON.parse(store.get('shop_opts', '{}')); } catch { return {}; } })());
+const saveSOpt = () => store.set('shop_opts', JSON.stringify(sOpt));
+const money = (n) => '$' + (Math.round(n * 100) / 100).toFixed(2);
+
+function sClipSeconds(M, sec) {
+  const need = Math.max(1, Math.ceil(sec - 0.05));
+  if (M.durs) return M.durs.find((d) => d >= need) ?? M.durs[M.durs.length - 1];
+  return Math.min(M.range[1], Math.max(M.range[0], need));
+}
+function sRate(M) { return M.rate.any ?? M.rate[sOpt.resolution] ?? M.rate['720p']; }
+function sClipCost(M, sec, sound) { return sClipSeconds(M, sec) * sRate(M) * (sound && M.sound === 'param' ? M.soundMult : 1); }
+function sStillCost() { const m = SCONF?.stillModels?.[sOpt.stillModel]; return m ? (sOpt.stillRes === '2k' ? m.price2k : m.price1k) : 0.14; }
+
+function buildShopSettings() {
+  if (!SCONF) return;
+  const V = SCONF.videoModels;
+  if (!V[sOpt.videoModel]) sOpt.videoModel = 'kling26pro';
+  const M = V[sOpt.videoModel];
+  chips('sStillChips', Object.entries(SCONF.stillModels).map(([k, m]) => [k, `${m.label} · ${money(m.price1k)}`]), sOpt.stillModel, (v) => { sOpt.stillModel = v; saveSOpt(); buildShopSettings(); });
+  chips('sStillResChips', [['1k','1K (cheaper)'], ['2k','2K (sharper)']], sOpt.stillRes, (v) => { sOpt.stillRes = v; saveSOpt(); buildShopSettings(); });
+  chips('sOutfitChips', [['auto','Auto (product, or AI picks one)'], ['custom','My own outfit']], sOpt.outfitMode, (v) => { sOpt.outfitMode = v; saveSOpt(); buildShopSettings(); });
+  $('sOutfit').classList.toggle('hidden', sOpt.outfitMode !== 'custom');
+  // video models with their 5s price (no sound)
+  chips('sVidChips', Object.entries(V).map(([k, m]) => {
+    const r = m.rate.any ?? m.rate['720p'];
+    return [k, `${m.label} · ${money(sClipSeconds(m, 5) * r)}/5s`];
+  }), sOpt.videoModel, (v) => { sOpt.videoModel = v; saveSOpt(); buildShopSettings(); });
+  const hasRes = !M.rate.any;
+  $('sResWrap').classList.toggle('hidden', !hasRes);
+  if (hasRes) chips('sResChips', Object.keys(M.rate).map((r) => [r, `${r} · ${money(M.rate[r] * 5)}/5s`]), sOpt.resolution, (v) => { sOpt.resolution = v; saveSOpt(); buildShopSettings(); });
+  // sound chips with real prices
+  const off = sClipCost(M, 5, false), on = sClipCost(M, 5, true);
+  if (M.sound === null) sOpt.sound = false;
+  chips('sSoundChips', [['off', `No sound · ${money(off)}/5s`], ['on', M.sound === null ? 'With sound · not available' : `With sound · ${money(on)}/5s`]],
+    sOpt.sound ? 'on' : 'off', (v) => { if (v === 'on' && M.sound === null) return; sOpt.sound = v === 'on'; saveSOpt(); buildShopSettings(); });
+  $('sSoundNote').textContent = M.sound === null ? `${M.label} can't make sound.`
+    : M.sound === 'always' ? `${M.label} always makes sound at the same price; pick No sound and it's removed.`
+    : M.soundMult > 1 ? `Sound costs ${M.soundMult}x on ${M.label}.` : `Sound is free on ${M.label}.`;
+  shopCost();
+}
+function shopCost() {
+  if (!SCONF) return;
+  const M = SCONF.videoModels[sOpt.videoModel];
+  const sc = sJob?.shop?.scenes?.filter((s) => s.include);
+  const scenes = sc?.length ? sc : [{ len:5, person:true }, { len:5, person:true }, { len:5, person:true }];
+  const stills = scenes.length * sStillCost(), clips = scenes.reduce((a, s) => a + sClipCost(M, s.len, sOpt.sound), 0);
+  $('sCost').innerHTML = `${sc?.length ? `This video (${scenes.length} scene${scenes.length === 1 ? '' : 's'}, ${scenes.reduce((a, s) => a + s.len, 0).toFixed(1)}s)` : 'Estimate for a 15s video (3 scenes)'}: `
+    + `<b>${money(stills + clips)}</b> = stills ${money(stills)} + video ${money(clips)}`;
+}
+function sOpts(extra) {
+  const refUrls = selected.map((f) => library.find((i) => i.file === f)?.url).filter(Boolean);
+  return { ...sOpt, outfit: $('sOutfit').value.trim(), removeText: $('sNoText').checked, refUrls, jobId: sJobId, ...(extra || {}) };
+}
+$('sOutfit').value = sOpt.outfit || '';
+$('sOutfit').oninput = () => { sOpt.outfit = $('sOutfit').value; saveSOpt(); };
+$('sNoText').checked = sOpt.removeText !== false;
+$('sNoText').onchange = () => { sOpt.removeText = $('sNoText').checked; saveSOpt(); };
+
+// ---- 1. get the video ----
+$('sPaste').onclick = async () => {
+  try { const t = (await navigator.clipboard.readText()).trim(); if (t) { $('sUrl').value = t; if (looksLikeUrl(t)) sStart(); } }
+  catch { setStatus('sSrcStatus', 'Your browser blocked paste. Long-press the box and tap Paste.', 'warn'); $('sUrl').focus(); }
+};
+$('sGet').onclick = () => sStart();
+async function sStart() {
+  const url = $('sUrl').value.trim();
+  if (!looksLikeUrl(url)) return setStatus('sSrcStatus', 'Paste a video link first.', 'warn');
+  sReset();
+  setStatus('sSrcStatus', '<span class="spin"></span>Downloading (watermark-free when the site allows)…');
+  try { const r = await api('/start', { url }); sSetJob(r.jobId); sPoll(); } catch (e) { setStatus('sSrcStatus', esc(e.message), 'err'); }
+}
+$('sUploadBtn').onclick = () => $('sFile').click();
+$('sFile').onchange = () => {
+  const f = $('sFile').files[0]; if (!f) return;
+  sReset();
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/recreate/upload');
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.setRequestHeader('x-filename', f.name || 'video.mp4');
+  xhr.setRequestHeader('x-dash-pass', pass());
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) setStatus('sSrcStatus', `<span class="spin"></span>Uploading ${Math.round(e.loaded / e.total * 100)}%…`); };
+  xhr.onload = () => { let j = {}; try { j = JSON.parse(xhr.responseText); } catch {}
+    if (xhr.status !== 200) return setStatus('sSrcStatus', esc(j.error || ('Upload failed: HTTP ' + xhr.status)), 'err');
+    sSetJob(j.jobId); sPoll(); };
+  xhr.onerror = () => setStatus('sSrcStatus', 'Upload failed (network).', 'err');
+  xhr.send(f); $('sFile').value = '';
+};
+function sSetJob(id) { sJobId = id; store.set('shop_job', id || ''); }
+function sReset() {
+  clearTimeout(sPollT); sSetJob(null); sJob = null; sSceneSig = '';
+  $('sVid').classList.add('hidden'); $('s3').classList.add('locked');
+  $('sScenes').innerHTML = ''; $('sProduct').innerHTML = ''; $('sFinal').innerHTML = ''; setStatus('sStatus', '');
+}
+
+// ---- polling: download (Recreate job) then shop state ----
+async function sPoll() {
+  clearTimeout(sPollT);
+  if (!sJobId) return;
+  try {
+    const rj = await api('/job/' + sJobId);
+    if (rj.status === 'error') return setStatus('sSrcStatus', '❌ ' + esc(rj.error || 'failed') + '<br>Try again, or upload the video from your phone.', 'err');
+    if (rj.status === 'downloading' || !rj.src) { setStatus('sSrcStatus', '<span class="spin"></span>Downloading…'); sPollT = setTimeout(sPoll, 2500); return; }
+    if ($('sVid').classList.contains('hidden')) {
+      $('sVid').src = rj.src.url; $('sVid').classList.remove('hidden');
+      setStatus('sSrcStatus', `✅ Got it: ${rj.src.w}×${rj.src.h}, ${fmt(rj.src.dur)}${rj.src.dur > 60 ? ' (only the first 60s is used)' : ''}`, 'ok');
+      $('s3').classList.remove('locked');
+    }
+    sJob = await shopApi('/job/' + sJobId);
+    renderShop();
+    if (sJob.shop.busy) sPollT = setTimeout(sPoll, 3000);
+  } catch (e) {
+    if (/expired|unknown/i.test(e.message)) { sReset(); setStatus('sSrcStatus', 'That video expired (the app restarted or 6 hours passed). Paste the link again.', 'warn'); return; }
+    setStatus('sStatus', esc(e.message), 'err'); sPollT = setTimeout(sPoll, 6000);
+  }
+}
+
+// ---- 4. scenes ----
+const STEP_TXT = { analyzing:'Finding scenes and the product…', stills:'Making stills…', videos:'Animating scenes…', joining:'Joining the clips and removing metadata…', 'waiting for download':'Downloading…' };
+function cell(label, x, kind) {
+  if (!x) return `<div class="cell"><span class="tag">${label}</span>not made yet</div>`;
+  if (x.status === 'running') return `<div class="cell"><span class="tag">${label}</span><span><span class="spin"></span><br>${esc(x.model || '')}</span></div>`;
+  if (x.status === 'error') return `<div class="cell"><span class="tag">${label}</span><span class="err" style="padding:4px">❌ ${esc(x.error)}</span></div>`;
+  return `<div class="cell"><span class="tag">${label}${x.cost ? ' · ' + money(x.cost) : ''}</span>${kind === 'video'
+    ? `<video src="${x.url}" playsinline muted loop autoplay></video>` : `<img src="${x.url}" alt="" loading="lazy">`}</div>`;
+}
+function renderShop() {
+  const S = sJob?.shop; if (!S) return;
+  $('sStep').textContent = S.busy ? (STEP_TXT[S.step] || S.step) : '';
+  $('sAnalyze').disabled = S.busy; $('sStills').disabled = S.busy || !S.scenes?.length; $('sVideos').disabled = S.busy || !S.scenes?.length;
+  if (S.busy) setStatus('sStatus', `<span class="spin"></span>${STEP_TXT[S.step] || 'Working…'} You can close this page; tap the video link again later to check.`);
+  else if (S.error) setStatus('sStatus', '❌ ' + esc(S.error), 'err');
+  else if (S.warning) setStatus('sStatus', '⚠️ ' + esc(S.warning) + ' You can still continue: fill in the product and motion yourself.', 'warn');
+  else if (!$('sStatus').classList.contains('ok')) setStatus('sStatus', '');
+  if (sJob.log?.length) { $('sLog').classList.remove('hidden'); $('sLog').textContent = sJob.log.join('\n'); $('sLog').scrollTop = 1e9; }
+  const sig = JSON.stringify([S.product, S.outfit, (S.scenes || []).map((s) => [s.include, s.still, s.clip, s.person]), S.final?.id]);
+  const editing = document.activeElement && $('s3').contains(document.activeElement) && /TEXTAREA|INPUT/.test(document.activeElement.tagName);
+  if (sig !== sSceneSig && !editing) {
+    sSceneSig = sig;
+    if (S.scenes?.length) {
+      const p = S.product || {};
+      $('sProduct').innerHTML = `<label>Product</label><input type="text" id="sProdName" value="${esc(p.name || '')}" />
+        <div class="chips" id="sWearChips" style="margin-top:8px"></div>
+        <label>${p.wearable ? 'Worn with' : 'Outfit she wears'} <small>(AI picked it, edit freely)</small></label>
+        <textarea id="sAiOutfit" style="min-height:60px">${esc(S.outfit || '')}</textarea>`;
+      chips('sWearChips', [['1','👗 Product is the outfit'], ['0','📦 Product is not clothing']], p.wearable ? '1' : '0', (v) => sUpdate({ wearable: v === '1' }));
+      $('sProdName').onchange = () => sUpdate({ productName: $('sProdName').value });
+      $('sAiOutfit').onchange = () => sUpdate({ outfit: $('sAiOutfit').value });
+      $('sScenes').innerHTML = S.scenes.map((s) => `<div class="scene${s.include ? '' : ' off'}">
+        <div class="shead"><b>Scene ${s.n} · ${s.start}s to ${s.end}s (${s.len}s)${s.text ? ' · has text' : ''}${s.person ? '' : ' · product only'}</b>
+          <label style="margin:0"><input type="checkbox" data-inc="${s.n}" ${s.include ? 'checked' : ''}/> use</label></div>
+        <div class="cell"><span class="tag">original</span><img src="${s.frameUrl}" alt="" loading="lazy"></div>
+        ${cell('still', s.still, 'img')}${cell('clip', s.clip, 'video')}
+        <textarea data-mot="${s.n}" placeholder="Movement in this scene">${esc(s.motion || '')}</textarea>
+        <div class="sbtns"><button class="sec" data-rs="${s.n}">↻ Redo still</button><button class="sec" data-rc="${s.n}">↻ Redo clip</button></div></div>`).join('');
+      $('sScenes').querySelectorAll('[data-inc]').forEach((b) => b.onchange = () => sUpdate({ scenes: [{ n: +b.dataset.inc, include: b.checked }] }));
+      $('sScenes').querySelectorAll('[data-mot]').forEach((t) => t.onchange = () => sUpdate({ scenes: [{ n: +t.dataset.mot, motion: t.value }] }));
+      $('sScenes').querySelectorAll('[data-rs]').forEach((b) => b.onclick = () => sRun('/stills', { only: [+b.dataset.rs] }));
+      $('sScenes').querySelectorAll('[data-rc]').forEach((b) => b.onclick = () => sRun('/videos', { only: [+b.dataset.rc] }, true));
+    }
+    if (S.final) {
+      $('sFinal').innerHTML = resultHtml(S.final, true); bindCopy($('sFinal'));
+      if (!savedGenIds.has(S.final.id)) {
+        savedGenIds.add(S.final.id); store.set('recreate_seen', JSON.stringify([...savedGenIds].slice(-200)));
+        const h = JSON.parse(store.get('recreate_history', '[]') || '[]');
+        h.unshift({ url: S.final.url, at: Date.now(), params: S.final.params, clean: S.final.clean, prompt: '' });
+        store.set('recreate_history', JSON.stringify(h.slice(0, 40))); renderHistory();
+        setStatus('sStatus', '✅ Done! Save it below. Remember to turn on TikTok\'s AI-generated label when you post.', 'ok');
+      }
+    }
+    shopCost();
+  }
+}
+async function sUpdate(body) {
+  try { sJob = await shopApi('/update', { jobId: sJobId, ...body }); sSceneSig = ''; renderShop(); } catch (e) { setStatus('sStatus', esc(e.message), 'err'); }
+}
+async function sRun(path, extra, isVideo) {
+  if (!sJobId) return setStatus('sStatus', 'Get a video in step 1 first.', 'warn');
+  const o = sOpts(extra);
+  if (path !== '/analyze' && !o.refUrls.length && (sJob?.shop?.scenes || []).some((s) => s.include && s.person)) return setStatus('sStatus', 'Pick your face and hair photos in step 2 first.', 'warn');
+  if (isVideo && SCONF) {
+    const M = SCONF.videoModels[sOpt.videoModel];
+    const sc = (sJob?.shop?.scenes || []).filter((s) => s.include && (!o.only || o.only.includes(s.n)));
+    const c = sc.reduce((a, s) => a + sClipCost(M, s.len, sOpt.sound), 0);
+    if (!confirm(`Animate ${sc.length} scene${sc.length === 1 ? '' : 's'} with ${M.label}${sOpt.sound ? ' with sound' : ''}, about ${money(c)}?`)) return;
+  }
+  try { await shopApi(path, o); setStatus('sStatus', '<span class="spin"></span>Starting…'); sSceneSig = ''; setTimeout(sPoll, 800); }
+  catch (e) { setStatus('sStatus', esc(e.message), 'err'); }
+}
+$('sAnalyze').onclick = () => sRun('/analyze');
+$('sStills').onclick = () => {
+  const n = (sJob?.shop?.scenes || []).filter((s) => s.include && s.still?.status !== 'done').length;
+  if (!n) return setStatus('sStatus', 'All stills are made. Use ↻ Redo still on a scene to make it again.', 'warn');
+  if (!confirm(`Make ${n} still${n === 1 ? '' : 's'}, about ${money(n * sStillCost())}?`)) return;
+  sRun('/stills');
+};
+$('sVideos').onclick = () => sRun('/videos', null, true);
+
+// ---- batch ----
+let sBatch = (() => { try { return JSON.parse(store.get('shop_batch', '[]')); } catch { return []; } })();
+$('sBatchGo').onclick = async () => {
+  const links = $('sBatch').value.split(/\s+/).filter(looksLikeUrl);
+  if (!links.length) return alert('Paste at least one link, one per line.');
+  const o = sOpts();
+  if (!o.refUrls.length) return alert('Pick your face and hair photos in step 2 first.');
+  const M = SCONF?.videoModels?.[sOpt.videoModel];
+  const per15 = 3 * sStillCost() + (M ? 3 * sClipCost(M, 5, sOpt.sound) : 0);
+  if (!confirm(`Make ${links.length} video${links.length === 1 ? '' : 's'} automatically with ${STILLS_LABEL()} + ${M?.label}${sOpt.sound ? ' with sound' : ''}? About ${money(per15)} per 15s video (longer videos cost more).`)) return;
+  for (const url of links) {
+    try { const r = await api('/start', { url }); await shopApi('/auto', { ...o, jobId: r.jobId }); sBatch.unshift({ jobId: r.jobId, url, at: Date.now() }); }
+    catch (e) { sBatch.unshift({ jobId: null, url, at: Date.now(), error: e.message }); }
+  }
+  sBatch = sBatch.slice(0, 30); store.set('shop_batch', JSON.stringify(sBatch));
+  $('sBatch').value = ''; sBatchPoll();
+};
+const STILLS_LABEL = () => SCONF?.stillModels?.[sOpt.stillModel]?.label || 'stills';
+let sBatchT = null;
+async function sBatchPoll() {
+  clearTimeout(sBatchT);
+  if (!sBatch.length) { $('sBatchList').innerHTML = ''; return; }
+  let busy = false;
+  const rows = await Promise.all(sBatch.map(async (b) => {
+    const short = esc(b.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 42));
+    if (b.error) return `<div class="brow">${short}<br><span class="err">❌ ${esc(b.error)}</span></div>`;
+    try {
+      const j = await shopApi('/job/' + b.jobId); const S = j.shop || {};
+      if (S.busy || j.status === 'downloading') busy = true;
+      if (S.final) {
+        if (!savedGenIds.has(S.final.id)) { savedGenIds.add(S.final.id); store.set('recreate_seen', JSON.stringify([...savedGenIds].slice(-200)));
+          const h = JSON.parse(store.get('recreate_history', '[]') || '[]'); h.unshift({ url: S.final.url, at: Date.now(), params: S.final.params, clean: S.final.clean, prompt: '' });
+          store.set('recreate_history', JSON.stringify(h.slice(0, 40))); renderHistory(); }
+        return `<div class="brow">${short}<br><span class="ok">✅ Done, ${money(S.final.params.cost)}</span> · <a href="${S.final.url}" target="_blank" rel="noopener">▶ Open</a> · <a href="${saveLink(S.final.url)}">⬇ Download</a></div>`;
+      }
+      if (S.error || j.status === 'error') return `<div class="brow">${short}<br><span class="err">❌ ${esc(S.error || j.error)}</span> <a href="#" data-open="${b.jobId}">open to fix</a></div>`;
+      return `<div class="brow">${short}<br><span class="spin"></span>${esc(STEP_TXT[S.step] || S.step || 'queued')}</div>`;
+    } catch { return `<div class="brow">${short}<br><span class="warn">expired (app restarted). Paste it again.</span></div>`; }
+  }));
+  $('sBatchList').innerHTML = rows.join('') + '<button class="ghost" id="sBatchClear">clear list</button>';
+  $('sBatchList').querySelectorAll('[data-open]').forEach((a) => a.onclick = (e) => { e.preventDefault(); sReset(); sSetJob(a.dataset.open); sPoll(); window.scrollTo(0, 0); });
+  $('sBatchClear').onclick = () => { sBatch = []; store.set('shop_batch', '[]'); sBatchPoll(); };
+  if (busy) sBatchT = setTimeout(sBatchPoll, 8000);
+}
+
+shopApi('/config').then((c) => { SCONF = c; buildShopSettings(); }).catch(() => {});
 
 // ================= RESULTS =================
 const pendingPrompts = {};
@@ -1171,7 +1501,7 @@ api('/config').then((c) => {
 }).catch(() => {});
 // Opening from the Shortcut (?url=...) skips the landing screen and goes straight to video.
 if (qs.get('url')) { setMode('video'); $('url').value = qs.get('url'); if (qs.get('auto') === '1') startFromUrl(); }
-else if (qs.get('mode') === 'image' || qs.get('mode') === 'video') setMode(qs.get('mode'));
+else if (['image', 'video', 'shop'].includes(qs.get('mode'))) setMode(qs.get('mode'));
 else setMode('landing');
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && mode === 'video') tryAutoClipboard(); });
 window.addEventListener('resize', () => { if (job?.src) { const s = job.src, maxH = Math.min(window.innerHeight * 0.58, 560);
