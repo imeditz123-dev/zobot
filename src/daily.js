@@ -22,7 +22,7 @@ import { notify } from './alerts.js';
 import { accountGuide, brainInfo, tracker } from './insta.js';
 import { planTwist, cleanTwist, cleanTexts, twistText, soundsUnderage, checkPhoto, TWIST_FIELDS } from './twist.js';
 import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js';
-import { addCreators, removeCreator, listCreators, suggest, explore, directLink, refFor } from './finder.js';
+import { addCreators, removeCreator, listCreators, suggest, progress, keepScrolling, explore, directLink, refFor } from './finder.js';
 
 const { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, probe, getEncoderArgs, processDownload,
   finishGen, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, wanCost, renderEdit, readRef, WORK_ROOT } = core;
@@ -49,7 +49,7 @@ const PINS = {
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const nowHM = () => new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
 // seen = links already suggested, so the daily finder never repeats itself. done = links already made.
-let S = { date: today(), picks: [], outfits: [], notified: '', usedOutfits: [], seen: [], done: [], twists: [], foundOn: '', findNote: '' };
+let S = { date: today(), picks: [], outfits: [], notified: '', usedOutfits: [], seen: [], done: [], twists: [], taste: [], foundOn: '', findNote: '' };
 const drops = new Map();   // dropId -> drop (temp, like every other result)
 let loading = null;      // shared, so nobody can save before the saved state has arrived
 
@@ -84,7 +84,8 @@ function addPicks(list, source) {
     if (!c) return null;
     const there = S.picks.find((x) => x.url === c.url);
     if (there) return there;
-    const pick = { ...c, ref: p.ref || null, isNew: Boolean(p.isNew), concept: String(p.concept || '').slice(0, 120), twist: String(p.twist || '').slice(0, 400), hook: String(p.hook || '').slice(0, 90), caption: String(p.caption || '').slice(0, 200) };
+    const pick = { ...c, ref: p.ref || null, isNew: Boolean(p.isNew), concept: String(p.concept || '').slice(0, 120), twist: String(p.twist || '').slice(0, 400), hook: String(p.hook || '').slice(0, 90), caption: String(p.caption || '').slice(0, 200),
+      seconds: p.seconds || null, what: String(p.what || '').slice(0, 300), draw: String(p.draw || '').slice(0, 200), original: String(p.original || '').slice(0, 300) };
     S.picks.push(pick);
     return pick;
   }).filter(Boolean);
@@ -96,8 +97,8 @@ function addPicks(list, source) {
 let finding = null, findTry = 0;
 function findPicks() {
   if (!finding) finding = (async () => {
-    const r = await suggest({ message: `Find today's ${DAILY_PICKS} best concepts for her, each a different kind of idea with its own twist. Offer up to ${DAILY_PICKS + 3}, best first, as long as there are safe candidates at 1.5x usual or more.`,
-      max: DAILY_PICKS, mix: true, skip: new Set([...S.seen, ...S.done, ...S.picks.map((p) => p.url)]) });
+    const r = await suggest({ message: `Find today's best concepts for her, each a different kind of idea with its own twist, best first.`,
+      max: DAILY_PICKS, mix: true, taste: S.taste, skip: new Set([...S.seen, ...S.done, ...S.picks.map((p) => p.url)]) });
     addPicks(r.picks, 'finder');
     S.findNote = r.reply; saveState();
   })().finally(() => { finding = null; });
@@ -225,10 +226,13 @@ function applyEdits(d, b) {
 async function prepareDrop(d, req) {
   const job = d.job, step = stepper(d);
   try {
-    step('downloading');
-    await processDownload(job, d.url, d.ref ? { direct: () => directLink(d.ref) } : {});
-    if (job.status !== 'ready') throw new Error(job.error || 'download failed');
-    if (d.trimFirst) { d.status = 'trim'; step('pick the part you want'); job.variants.busy = false; return; }
+    if (!d.uploaded) {
+      step('downloading');
+      await processDownload(job, d.url, d.ref ? { direct: () => directLink(d.ref) } : {});
+      if (job.status !== 'ready') throw new Error(/instagram\.com/i.test(d.url)
+        ? 'Instagram does not give this video to the app without a login. Save it on your phone or record your screen, then upload it here.' : job.error || 'download failed');
+    }
+    if (d.trimFirst || (d.canTrim && job.src.dur > 15.2)) { d.status = 'trim'; step('pick the part you want'); job.variants.busy = false; return; }
   } catch (e) { return failDrop(d, e); }
   await planDrop(d, req);
 }
@@ -250,7 +254,7 @@ async function planDrop(d, req) {
     const guide = await accountGuide();
     d.brain = guide ? brainInfo().reels : 0;
     const chk = await planTwist(clip, job.dir, { source: clip === job.src ? null : job.src,   // the age check also sees what was cut off
-      idea: [d.idea, d.hook && `Text idea: ${d.hook}`, ...(d.asks || [])].filter(Boolean).join('. '), audiences: d.audiences, count: Math.max(MIN_TEXTS, d.audiences.length), recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
+      idea: [d.idea, d.hook && `Text idea: ${d.hook}`, ...(d.asks || [])].filter(Boolean).join('. '), audiences: d.audiences, count: Math.max(MIN_TEXTS, d.audiences.length), small: d.small, recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
     setPlan(d, chk);
     if (chk.unsafe) throw new Error(`skipped: ${chk.unsafeReason || 'may show minors or a school setting'}`);
     step('choosing your reference photos');
@@ -349,10 +353,16 @@ function cleanPick(p) {
   };
 }
 let balance = null;                                        // WaveSpeed credits, for the page
-function publicPicks() { return { date: S.date, balance, pushAt: PUSH_AT, findAt: FIND_AT, tz: TZ, finding: Boolean(finding), findNote: S.findNote, brain: brainInfo(), picks: S.picks.map(({ ref, ...p }) => p), outfits: S.outfits.length, maxMakes: MAX_MAKES,
+function publicPicks() { return { date: S.date, balance, metaBlocked: tracker.blocked(), pushAt: PUSH_AT, findAt: FIND_AT, tz: TZ, finding: Boolean(finding), step: progress(), taste: S.taste, findNote: S.findNote, brain: brainInfo(), picks: S.picks.map(({ ref, ...p }) => p), outfits: S.outfits.length, maxMakes: MAX_MAKES,
   drops: [...drops.values()].sort((a, b) => b.startedAt - a.startedAt).map(dropState), pins: PINS, audiences: DEFAULT_AUDIENCES }; }
 
 export function mountDaily(app) {
+  // Free background scrolling: soon after a start, then every 45 minutes. Not in tests.
+  if (!LOCAL_FILE) {
+    const look = () => loadState().then(() => keepScrolling(S.taste)).catch((e) => console.warn(`[daily] scrolling: ${e.message}`));
+    for (const min of [1, 4, 8]) setTimeout(look, min * 60_000).unref();
+    setInterval(look, 45 * 60_000).unref();
+  }
   const r = express.Router();
   r.use(async (_req, _res, next) => { await loadState(); rollDay(); next(); });
 
@@ -373,7 +383,24 @@ export function mountDaily(app) {
   const safe = (fn) => async (req, res) => { try { await fn(req, res); } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); } };
 
   // Find today's picks right now instead of waiting for the daily run.
-  r.post('/find', safe(async (_req, res) => { await findPicks(); res.json(publicPicks()); }));
+  // It takes a minute or two, so it runs in the background and the page keeps asking how far it is.
+  r.post('/find', (_req, res) => {
+    S.findNote = '';
+    findPicks().catch((e) => { S.findNote = `The search did not work: ${e.message}`; console.warn(`[daily] finder: ${e.message}`); });
+    res.json(publicPicks());
+  });
+  // "More like this" / "Less like this": { id (the pick), like, note }. The finder reads all of these on every search. Less also takes the pick away.
+  r.post('/taste', (req, res) => {
+    const p = S.picks.find((x) => x.id === req.body?.id), like = Boolean(req.body?.like);
+    const old = S.taste.find((t) => t.id === req.body?.id);
+    if (!p && !old) return res.status(410).json({ error: 'that pick is gone' });
+    const note = String(req.body?.note ?? old?.note ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    const t = { ...(old || { id: p.id, concept: p.concept || p.creator, what: p.what || '', draw: p.draw || '', creator: p.creator, caption: p.original || '', url: p.url }), like, note, at: Date.now() };
+    S.taste = [...S.taste.filter((x) => x.id !== t.id), t].slice(-60);
+    if (!like) S.picks = S.picks.filter((x) => x.id !== t.id);
+    saveState(); res.json(publicPicks());
+  });
+  r.post('/taste/remove', (req, res) => { S.taste = S.taste.filter((t) => t.id !== req.body?.id); saveState(); res.json(publicPicks()); });
 
   // Ask in your own words: { text, history: [{ me, ai }] }. Videos it suggests are added to today's picks.
   r.post('/ask', safe(async (req, res) => {
@@ -387,10 +414,22 @@ export function mountDaily(app) {
       return res.json({ reply: `Got it, I added that video${note.length > 3 ? ' with your instructions' : ''}. Tap Make it and I will watch it and suggest what to change. You read it and can edit it before anything is paid for.`, added: p ? [p.id] : [], today: publicPicks() });
     }
     const history = (Array.isArray(req.body?.history) ? req.body.history : []).slice(-5).map((h) => ({ me: String(h?.me || '').slice(0, 300), ai: String(h?.ai || '').slice(0, 400) }));
-    const ans = await suggest({ message: text, max: 5, skip: new Set(S.done), history });
-    const added = addPicks(ans.picks, 'ask');
-    res.json({ reply: ans.reply, added: added.map((p) => p.id), today: publicPicks() });
+    // Looking for videos takes longer than a phone keeps waiting, so the page gets a ticket and asks again.
+    const id = randomBytes(5).toString('hex'), job = { done: null };
+    asks.set(id, job); setTimeout(() => asks.delete(id), 15 * 60_000).unref();
+    suggest({ message: text, max: 4, skip: new Set([...S.done, ...S.taste.filter((t) => !t.like).map((t) => t.url)]), history, taste: S.taste })
+      .then((ans) => { const added = addPicks(ans.picks, 'ask'); job.done = { reply: ans.reply, added: added.map((p) => p.id) }; })
+      .catch((e) => { job.done = { error: e.message.slice(0, 300) }; });
+    res.json({ wait: id });
   }));
+  const asks = new Map();
+  r.get('/ask/:id', (req, res) => {
+    const job = asks.get(req.params.id);
+    if (!job) return res.status(410).json({ error: 'the app restarted while it was looking, ask again' });
+    if (!job.done) return res.json({ wait: req.params.id, step: progress() });
+    if (job.done.error) return res.status(500).json(job.done);
+    res.json({ ...job.done, today: publicPicks() });
+  });
 
   // Search the web for new creators and trends right now.
   r.post('/explore', safe(async (_req, res) => { const added = await explore(); res.json({ added, creators: await listCreators() }); }));
@@ -418,27 +457,30 @@ export function mountDaily(app) {
     } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); }
   });
 
-  // Green light: { pickId | url, audiences: [...], resolution, removeText, review, idea }
+  // Green light: { pickId | url | jobId (a video she uploaded), audiences: [...], resolution, removeText, review, idea }
   r.post('/make', async (req, res) => {
     const b = req.body || {};
     const pick = S.picks.find((p) => p.id === b.pickId);
-    const url = pick?.url || String(b.url || '').trim().match(/https?:\/\/\S+/)?.[0];
+    const up = b.jobId ? jobs.get(b.jobId) : null;
+    if (b.jobId && (up?.status !== 'ready' || !existsSync(up.src?.path || ''))) return res.status(410).json({ error: 'that upload expired, upload the video again' });
+    const url = pick?.url || (up ? 'your upload' : String(b.url || '').trim().match(/https?:\/\/\S+/)?.[0]);
     if (!url) return res.status(400).json({ error: 'pick a video first' });
     const running = [...drops.values()].filter((d) => d.status === 'running').length;
     if (running >= MAX_MAKES) return res.status(409).json({ error: `${MAX_MAKES} are already being made, wait for one to finish` });
     if (!process.env.WAVESPEED_API_KEY) return res.status(400).json({ error: 'WAVESPEED_API_KEY is not set' });
-    const job = makeJob();
+    const job = up || makeJob();
     job.kind = 'daily';
     job.variants = { busy: true, items: [] };   // keeps the cleanup loop away while it runs
     const audiences = (Array.isArray(b.audiences) ? b.audiences : []).map((a) => String(a).trim().slice(0, 40)).filter(Boolean).slice(0, 6);
     const d = { id: randomBytes(5).toString('hex'), pickId: pick?.id || null, ref: pick?.ref || null, hook: pick?.hook || '', caption: pick?.caption || '', removeText: b.removeText !== false, review: b.review !== false,
-      trimFirst: b.review !== false && (pick ? Boolean(pick.pasted) : true), extras: [],
+      canTrim: b.review !== false, trimFirst: b.review !== false && (up || !pick || Boolean(pick.pasted)), uploaded: Boolean(up), small: !b.idea && !(pick?.pasted && pick.twist), extras: [],
       idea: String(b.idea || pick?.twist || '').slice(0, 400), url, job, status: 'running', step: 'starting', error: null,
       startedAt: Date.now(), resolution: RESOLUTIONS.includes(b.resolution) ? b.resolution : '720p',
       audiences: audiences.length ? audiences : DEFAULT_AUDIENCES.slice(0, 4) };
     drops.set(d.id, d);
+    if (up && drops.get(b.dropId)?.status === 'error') drops.delete(b.dropId);   // the download that failed
     if (pick) pick.madeAt = Date.now();
-    S.done = [...new Set([...S.done, url])].slice(-600);
+    if (!up || pick) S.done = [...new Set([...S.done, url])].slice(-600);
     saveState();
     res.json(dropState(d));
     prepareDrop(d, req);

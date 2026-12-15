@@ -75,7 +75,10 @@ function save() {
 }
 
 // ---------------------------------------------------------------- Graph API
+// When Meta blocks the app, stop asking for a while: repeating refused requests does not help the account.
+let blockedUntil = 0;
 async function graph(path, params = {}, token = '') {
+  if (Date.now() < blockedUntil && !path.startsWith('oauth')) throw new Error('API access blocked.');
   const url = new URL(`${GRAPH}/${VERSION}/${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
   if (token) {
@@ -87,6 +90,7 @@ async function graph(path, params = {}, token = '') {
   if (!r.ok || j.error) {
     const e = new Error(j.error?.error_user_msg || j.error?.message || `Meta answered ${r.status}`);
     e.code = j.error?.code;
+    if (/api access blocked/i.test(j.error?.message || '')) blockedUntil = Date.now() + 6 * HOUR;
     throw e;
   }
   return j;
@@ -141,6 +145,7 @@ async function findAccounts(token) {
 
 async function finishLogin(code, redirect) {
   const app = { client_id: APP_ID(), client_secret: APP_SECRET() };
+  blockedUntil = 0;
   const short = await graph('oauth/access_token', { ...app, redirect_uri: redirect, code });
   const long = await graph('oauth/access_token', { ...app, grant_type: 'fb_exchange_token', fb_exchange_token: short.access_token });
   const accounts = await findAccounts(long.access_token);
@@ -360,15 +365,8 @@ export async function accountGuide() {
 }
 export const tracker = {
   ready: load, save, graph, state: () => S, account: () => S.accounts[0] || null,
+  blocked: () => Date.now() < blockedUntil || /api access blocked/i.test(S.lastError || ''),
   videoUrl: (id) => (S.reels[id] ? videoUrl(S.reels[id]) : ''),
-  ownWinners() {
-    const usual = usualViews(), now = Date.now(), name = Object.fromEntries(S.accounts.map((a) => [a.id, a.username]));
-    return Object.values(S.reels).filter((r) => name[r.account] && r.stats.views != null && now - r.posted > 14 * DAY)
-      .map((r) => ({ r, m: scoreReel(r, usual[r.account]) })).filter((x) => x.m.tier === 'top').sort((a, b) => b.m.score - a.m.score)
-      .map(({ r, m }) => ({ own: true, url: r.url, platform: 'instagram', creator: name[r.account], caption: r.caption, thumb: r.thumb, posted: r.posted, by: 'views',
-        usual: usual[r.account], times: m.times, views: r.stats.views, likes: r.stats.likes ?? null, comments: r.stats.comments ?? null, shares: r.stats.shares ?? null,
-        followers: null, ref: { kind: 'own', mediaId: r.id } }));
-  },
 };
 
 // ---------------------------------------------------------------- routes

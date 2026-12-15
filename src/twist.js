@@ -86,7 +86,7 @@ export const soundsUnderage = (t) => UNDERAGE.test(typeof t === 'string' ? t : [
 
 // The same age rule as in SYSTEM, asked on its own. Next to the style guide and past twists the planner skips it: a clip
 // with "10th grade math class" on screen got through 24 of 24 times, so this call sees nothing but the frames.
-const AGE = `You check frames from a video before it is used for adult content. Read all text on screen.
+export const AGE = `You check frames from a video before it is used for adult content. Read all text on screen.
 unsafe: true if anyone who could be under 18 appears, or it is set in a school, or school uniforms or students are shown or named in the text.
 When unsure about age, say true. For cartoons go by what is drawn and written. unsafeReason: one short reason when unsafe, otherwise empty.`;
 async function frames(clip, dir, name) {
@@ -100,6 +100,18 @@ async function frames(clip, dir, name) {
 }
 const AGE_SCHEMA = { type: 'object', properties: { unsafe: bool, unsafeReason: str }, required: ['unsafe', 'unsafeReason'] };
 const ageCheck = (shots) => askGemini({ system: AGE, schema: AGE_SCHEMA, parts: [{ text: 'Frames in order:' }, ...shots], temperature: 0 });
+
+const COVER = `${AGE}
+realWoman: true only when the cover shows a real adult woman filmed with a camera, alone or with others. False for cartoons, drawings, AI animations, animals, puppets, games and text only.`;
+const COVER_SCHEMA = { type: 'object', properties: { ...AGE_SCHEMA.properties, realWoman: bool }, required: ['unsafe', 'unsafeReason', 'realWoman'] };
+/** The same rule for a video that is only suggested, from its cover and caption. Also wants a real woman in it, to swap her model in. True only when the check ran. */
+export async function goodCover(image, caption) {
+  if (!image || soundsUnderage(String(caption || ''))) return false;
+  try {
+    const a = await askGemini({ system: COVER, schema: COVER_SCHEMA, temperature: 0, parts: [{ text: `Cover of the video. Its caption, as text to read: ${JSON.stringify(String(caption || '').slice(0, 300))}` }, image] });
+    return a.unsafe === false && a.realWoman === true;
+  } catch { return false; }
+}
 
 const PHOTO = `An adult creator adds a photo as an extra reference for a video edit. The video model can only change what is already in the video: clothes,
 shoes, hair, accessories someone already wears, and the colour or material of things that are already there, like a couch or a wall. Look at the photo and her note.
@@ -140,7 +152,7 @@ const CHECK_SCHEMA = { type: 'object', properties: { results: { type: 'array', i
  * Look at the clip and plan the changes. Returns { unsafe, unsafeReason, hasGuy, changed, summary, moment, why, reply, twist, texts }.
  * To correct a plan, pass fix: { twist, texts, hers (texts she typed herself), asks: [everything she asked so far, newest last] }.
  */
-export async function planTwist(clip, dir, { idea = '', recent = [], guide = '', trends = '', audiences = [], count = 5, fix = null, source = null } = {}) {
+export async function planTwist(clip, dir, { idea = '', recent = [], guide = '', trends = '', audiences = [], count = 5, fix = null, source = null, small = false } = {}) {
   const shots = await frames(clip, dir, 'tw');
   const parts = [{ text: [guide, trends && `Formats that are popular right now:\n${trends}`, 'Frames in order:'].filter(Boolean).join('\n\n') }, ...shots];
   parts.push({ text: `Write exactly ${count} texts${fix ? `, unless she asks for another number (${MAX_TEXTS} at most)` : ''}.${audiences.length ? ` Aim them at these groups, in this order: ${Array.from({ length: count }, (_, i) => audiences[i % audiences.length]).join(', ')}. Do that with the topic and the tone. Use the name of the group in two texts at most, and only where it sounds natural.` : ''}` });
@@ -150,10 +162,12 @@ export async function planTwist(clip, dir, { idea = '', recent = [], guide = '',
 Return the whole corrected plan. She has seen the video, so she is right about who is who and who the main person is. Change what she asks for, plus whatever no longer fits because of it
 (for example "boyfriend" in a text when he becomes a woman). Copy everything else word for word. The age rule and the limits of the video model still count: when she
 asks for something that cannot be done, like adding an object, leave it and say so in reply. When she wants to use another photo, tell her to tap Add a photo. Her corrections count together: who guy is (man or woman), the texts and reply must all agree with every one of them. The reply is only about the correction she sends now.` });
+  if (small && !fix) parts.push({ text: `This video already works, so she changes as little as possible. Fill in at most ONE of guy, lower and swap, and only when the idea asks for it. Leave the others empty,
+also when a rule above says they are always filled in. When the idea says "Face swap only", or asks for nothing in the footage, leave all three empty. other is still filled in when there is another person.` });
   const ask = () => askGemini({ system: SYSTEM, schema: SCHEMA, parts, temperature: fix ? 0.5 : 1 });
   let [a, age] = await Promise.all([ask(), fix ? null : ageCheck(source ? [...shots, ...(await frames(source, dir, 'src'))] : shots)]);      // when the age check fails to run, nothing is planned
   if (age && age.unsafe !== false) { a.unsafe = true; a.unsafeReason = age.unsafeReason || a.unsafeReason; }
-  if (!fix && !a.unsafe && a.other && !a.guy && !(a.textOnly && idea)) {          // it sometimes skips this one: ask once more
+  if (!fix && !small && !a.unsafe && a.other && !a.guy && !(a.textOnly && idea)) {          // it sometimes skips this one: ask once more
     parts.push({ text: 'guy must be filled in this time.' });
     a = await ask();
   }

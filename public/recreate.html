@@ -172,12 +172,21 @@
 <div class="card m-daily" id="d1">
   <div class="step">Today's picks <small id="dDate"></small></div>
   <div class="status" id="dInfo"><span class="spin"></span>Loading…</div>
+  <div class="status warn" id="dMeta"></div>
   <div id="dPicks"></div>
+  <div id="dNoteBox" class="hidden" style="margin-top:10px">
+    <label for="dNote" id="dNoteQ"></label>
+    <div class="row"><input type="text" id="dNote" class="grow" maxlength="300" /><button class="sec" id="dNoteGo">Save</button></div>
+  </div>
   <button class="sec wide" id="dFind" style="margin-top:10px">🔎 Find 3 now</button>
+  <details id="dTaste" class="hidden"><summary id="dTasteT"></summary><div class="status">Every search uses this. Tap one to forget it.</div><div class="chips" id="dTasteL" style="flex-wrap:wrap"></div></details>
   <div class="row" style="margin-top:10px">
-    <input type="text" id="dUrl" class="grow" placeholder="paste a reel / TikTok link to add it" />
+    <input type="text" id="dUrl" class="grow" placeholder="paste a TikTok link to add it" />
     <button class="sec" id="dAdd">＋ Add</button>
   </div>
+  <button class="sec wide" id="dUp" style="margin-top:8px">⬆️ Upload a video from my phone</button>
+  <input type="file" id="dFile" accept="video/*" class="hidden" />
+  <div class="status" id="dUpS"></div>
 </div>
 <div class="card m-daily" id="d2">
   <div class="step">Settings for each video</div>
@@ -192,7 +201,8 @@
 </div>
 <div class="card m-daily" id="dCr">
   <div class="step">Where ideas come from <small>tap a name to remove it</small></div>
-  <label>Your pages <small>they show the AI your taste, at most 1 of 3 daily picks comes from here</small></label>
+  <div class="status">It scrolls TikTok without any account and looks for videos under 1M views that did far better than that creator normally does. Then it watches the best ones and reads the comments: a wow factor about the woman, nothing bland. Your 👍 and 👎 steer it.</div>
+  <label>Your pages <small>checked on every search. While Meta is blocked, paste TikTok profile links</small></label>
   <div class="chips" id="dCrChips"></div>
   <div class="row" style="margin-top:8px">
     <input type="text" id="dCrText" class="grow" autocapitalize="none" autocorrect="off" aria-label="Creators to add" placeholder="@name, @name or a profile link" />
@@ -1649,9 +1659,12 @@ async function dLoad() {
   clearTimeout(dPollT);
   try { D = await dApi('/today'); renderD(); tAuto(); }
   catch (e) { setStatus('dInfo', esc(e.message), 'err'); }
+  if (D?.finding) dWasFinding = true;
+  if (D && !D.finding && dWasFinding) { dWasFinding = false; $('dFind').disabled = false; $('dPicks').lastElementChild?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
   if (D && (D.finding || D.drops.some((x) => x.status === 'running'))) dPollT = setTimeout(dLoad, 4000);
   if (!dCreators) dLoadCreators();
 }
+let dWasFinding = false;
 // ---- creators to watch ----
 let dCreators = null;
 async function dLoadCreators() {
@@ -1852,6 +1865,7 @@ function wireTwists() {
   const on = (key, fn) => $('dDrops').querySelectorAll(`[data-${key}]`).forEach((b) => b.onclick = () => fn(b, D.drops.find((d) => d.id === (b.dataset.id || b.dataset[key]))));
   on('trim', (b, x) => tOpen(x));
   on('photo', (b, x) => pOpen(x));
+  on('up', (b, x) => { dUpFor = { pickId: x.pickId, dropId: x.id }; $('dFile').click(); });
   on('photo-x', async (b, x) => { try { dTake(await dApi('/photo/remove', { id: x.id, photo: b.dataset.photoX })); } catch (e) { alert(e.message); } });
   on('q', async (b, x) => { try { dTake(await dApi('/edit', { ...dBody(x), resolution: b.dataset.q })); } catch (e) { alert(e.message); } });
   $('dDrops').querySelectorAll('[data-tw]').forEach((t) => {
@@ -1883,9 +1897,10 @@ function wireTwists() {
 const dHist = [];
 async function dAskAi() {
   const text = $('dAskText').value.trim(); if (!text || $('dAskGo').disabled) return;
-  $('dAskGo').disabled = true; setStatus('dAskS', '<span class="spin"></span>Looking for concepts. If nothing fits it searches the web, which takes about a minute…');
+  $('dAskGo').disabled = true; setStatus('dAskS', '<span class="spin"></span>Thinking…');
   try {
-    const r = await dApi('/ask', { text, history: dHist.slice(-5) });
+    let r = await dApi('/ask', { text, history: dHist.slice(-5) });
+    while (r.wait) { if (r.step) setStatus('dAskS', `<span class="spin"></span>${esc(r.step)}… it takes 1 to 3 minutes`); await new Promise((ok) => setTimeout(ok, 3000)); r = await dApi('/ask/' + r.wait); }
     dHist.push({ me: text, ai: r.reply, added: r.added }); $('dAskText').value = '';
     D = r.today; renderD(); renderChat(); setStatus('dAskS', '');
   } catch (e) { setStatus('dAskS', esc(e.message), 'err'); }
@@ -1899,9 +1914,8 @@ function renderChat() {
 $('dAskGo').onclick = dAskAi;
 $('dAskText').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); dAskAi(); } };
 $('dFind').onclick = async () => {
-  $('dFind').disabled = true; setStatus('dInfo', '<span class="spin"></span>Looking for new concepts, about a minute…');
-  try { D = await dApi('/find', {}); renderD(); } catch (e) { setStatus('dInfo', esc(e.message), 'err'); }
-  $('dFind').disabled = false;
+  $('dFind').disabled = true;
+  try { D = await dApi('/find', {}); dWasFinding = true; renderD(); dPollT = setTimeout(dLoad, 3000); } catch (e) { setStatus('dInfo', esc(e.message), 'err'); $('dFind').disabled = false; }
 };
 $('dNoText').checked = store.get('daily_notext', '1') === '1';
 $('dNoText').onchange = () => store.set('daily_notext', $('dNoText').checked ? '1' : '0');
@@ -1910,27 +1924,54 @@ const dHas = (p) => D.drops.some((x) => x.pickId === p.id && x.status !== 'error
 const pickHtml = (p) => `<div class="pick">
     ${p.thumb ? `<img src="${esc(p.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="noimg">🎬</div>'}
     <div><b>${esc(p.concept || p.creator || p.platform)}</b>${p.isNew ? '<span class="tag">NEW</span>' : ''}
-      <div class="stats">${p.concept ? esc(p.creator) + ' · ' : ''}👁 ${kfmt(p.views)} · ❤️ ${kfmt(p.likes)} · 💬 ${kfmt(p.comments)}${p.shares != null ? ' · ↗ ' + kfmt(p.shares) : ''}${p.ageHours != null ? ' · ' + (p.ageHours < 48 ? Math.round(p.ageHours) + 'h' : Math.round(p.ageHours / 24) + ' days') + ' old' : ''}${p.creatorAvg && p.views ? ' · ' + (p.views / p.creatorAvg).toFixed(1) + '× their usual' : ''}</div>
-      <div class="why">${esc(p.why)}${p.twist ? `<br><b>Twist:</b> ${esc(p.twist)}` : ''}${p.hook ? `<br><b>Hook idea:</b> ${esc(p.hook)}` : ''}${p.caption ? `<br><b>Caption idea:</b> ${esc(p.caption)}` : ''}</div>
+      <div class="stats">${p.concept ? esc(p.creator) + ' · ' : ''}👁 ${kfmt(p.views)} · ❤️ ${kfmt(p.likes)} · 💬 ${kfmt(p.comments)}${p.shares != null ? ' · ↗ ' + kfmt(p.shares) : ''}${p.ageHours != null ? ' · ' + (p.ageHours < 48 ? Math.round(p.ageHours) + 'h' : Math.round(p.ageHours / 24) + ' days') + ' old' : ''}${p.seconds ? ' · ' + p.seconds + ' s' : ''}</div>
+      ${p.creatorAvg && p.views ? `<div class="stats"><b class="ok">${Math.round(p.views / p.creatorAvg)}× their usual ${kfmt(p.creatorAvg)}</b>${p.followers != null ? ' · ' + kfmt(p.followers) + ' followers' : ''}</div>` : ''}
+      <div class="why">${esc(p.why)}${p.twist ? `<br><b>Change:</b> ${esc(p.twist)}` : ''}${p.hook ? `<br><b>Hook idea:</b> ${esc(p.hook)}` : ''}${p.caption ? `<br><b>Caption idea:</b> ${esc(p.caption)}` : ''}</div>
       <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">▶ Watch</a>
         <button data-make="${p.id}" ${dHas(p) ? 'disabled' : ''}>${dHas(p) ? '✓ Below' : p.madeAt ? '↻ Make it again' : '✅ Make it'}</button>
-        <button data-drop-pick="${p.id}" aria-label="Remove this pick">✕</button></div></div></div>`;
+        <button data-drop-pick="${p.id}" aria-label="Remove this pick">✕</button></div>
+      <div class="links"><button data-like="${p.id}" aria-pressed="${dLiked(p.id)}" ${dLiked(p.id) ? 'style="border-color:var(--ok)"' : ''}>👍 ${dLiked(p.id) ? 'Liked' : 'More like this'}</button><button data-nope="${p.id}">👎 Less like this</button></div></div></div>`;
+const dLiked = (id) => (D.taste || []).some((t) => t.id === id && t.like);
+// ---- what she taught the finder ----
+let dNoteFor = '';
+async function dRate(id, like) {
+  try { D = await dApi('/taste', { id, like }); } catch (e) { return alert(e.message); }
+  dNoteFor = id; dSig = ''; renderD();
+  const t = D.taste.find((x) => x.id === id);
+  $('dNoteQ').textContent = `${like ? '👍 More' : '👎 Less'} like "${t.concept}". Why? (optional)`;
+  $('dNote').placeholder = like ? 'e.g. love that the comments go crazy about her' : 'e.g. too boring, nothing happens';
+  $('dNote').value = t.note || ''; $('dNoteBox').classList.remove('hidden'); $('dNoteBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+$('dNoteGo').onclick = async () => {
+  const t = D.taste.find((x) => x.id === dNoteFor);
+  try { if (t && $('dNote').value.trim()) D = await dApi('/taste', { id: t.id, like: t.like, note: $('dNote').value.trim() }); $('dNoteBox').classList.add('hidden'); dSig = ''; renderD(); } catch (e) { alert(e.message); }
+};
+function renderTaste() {
+  const all = [...(D.taste || [])].reverse();
+  $('dTaste').classList.toggle('hidden', !all.length);
+  $('dTasteT').textContent = `What you taught it: ${all.filter((t) => t.like).length} more, ${all.filter((t) => !t.like).length} less`;
+  $('dTasteL').innerHTML = all.map((t) => `<button class="chip" data-t="${t.id}" aria-label="Forget ${esc(t.concept)}">${t.like ? '👍' : '👎'} ${esc(t.concept)}${t.note ? ': ' + esc(t.note) : ''} ✕</button>`).join('');
+  $('dTasteL').querySelectorAll('[data-t]').forEach((b) => b.onclick = async () => { try { D = await dApi('/taste/remove', { id: b.dataset.t }); dSig = ''; renderD(); } catch (e) { alert(e.message); } });
+}
 function wirePicks(box) {
   box.querySelectorAll('[data-make]').forEach((b) => b.onclick = () => dMake({ pickId: b.dataset.make }));
+  box.querySelectorAll('[data-like]').forEach((b) => b.onclick = () => dRate(b.dataset.like, true));
+  box.querySelectorAll('[data-nope]').forEach((b) => b.onclick = () => dRate(b.dataset.nope, false));
   box.querySelectorAll('[data-drop-pick]').forEach((b) => b.onclick = async () => {
     try { D = await dApi('/picks/remove', { id: b.dataset.dropPick }); renderD(); } catch (e) { alert(e.message); }
   });
 }
 function renderD() {
   $('dDate').textContent = D.date + ' · push at ' + D.pushAt + ' Central';
-  setStatus('dInfo', D.picks.length
-    ? `${D.picks.length} pick${D.picks.length === 1 ? '' : 's'} · ${D.outfits} fresh outfit${D.outfits === 1 ? '' : 's'} today · make up to ${D.maxMakes} at a time`
-    : D.finding ? 'Looking for today\'s reels now…' : esc(D.findNote) || `No picks yet today. The AI looks at ${D.findAt} Central and you get a push at ${D.pushAt}. You can also ask, or paste a link below.`);
+  setStatus('dInfo', D.finding ? `<span class="spin"></span>${esc(D.step || 'Looking for new videos')}… it takes 1 to 3 minutes` : D.picks.length
+    ? `${D.picks.length} pick${D.picks.length === 1 ? '' : 's'} · ${D.outfits} fresh outfit${D.outfits === 1 ? '' : 's'} today · make up to ${D.maxMakes} at a time${/did not work|Nothing strong/.test(D.findNote || '') ? `<br><span class="warn">${esc(D.findNote)}</span>` : ''}`
+    : esc(D.findNote) || `No picks yet today. The AI looks at ${D.findAt} Central and you get a push at ${D.pushAt}. You can also ask, or paste a link below.`);
+  $('dMeta').innerHTML = D.metaBlocked ? '⚠️ Meta has blocked your app\'s access, so Instagram creators and your reel stats do not work right now. Picks come from TikTok instead. To fix it, check the alerts of your app on <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener">developers.facebook.com</a>.' : '';
   const B = D.brain || {};
   setStatus('dBrain', B.running ? `🧠 Still analyzing your reels, ${B.toWatch} to go. Better results when it is done.`
     : B.reels && B.full ? `🧠 Using what it learned from ${B.reels} of your reels.`
     : `🧠 ${B.reels ? 'It has not learned your outfits and characters yet' : 'It has not learned from your reels yet'}. Open the <a href="/insta.html">Reel tracker</a> and tap Analyze all reels first.`);
-  const sig = JSON.stringify([D.balance, D.picks, dAud, dRes, D.drops.map((x) => [x.id, x.status, x.step, x.prompt, x.texts, x.resolution, x.notice, x.clip?.url, x.refs.map((r) => r.use), x.items.map((i) => i.status)])]);
+  const sig = JSON.stringify([D.balance, D.picks, D.taste, dAud, dRes, D.drops.map((x) => [x.id, x.status, x.step, x.prompt, x.texts, x.resolution, x.notice, x.clip?.url, x.refs.map((r) => r.use), x.items.map((i) => i.status)])]);
   if (sig === dSig || typingTwist()) return; dSig = sig;
   const all = [...new Set([...dAud, ...(D.audiences || [])])];
   $('dAudChips').innerHTML = all.map((a) => `<button class="chip${dAud.includes(a) ? ' on' : ''}" data-a="${esc(a)}">${esc(a)}</button>`).join('');
@@ -1943,13 +1984,13 @@ function renderD() {
   $('dResChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { dRes = b.dataset.r; store.set('daily_res', dRes); renderD(); });
   setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, guy's build <b>${esc(D.pins.guy)}</b> (only when a guy is in the video). You see the photos, the prompt and every text before you pay. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
   $('dPicks').innerHTML = D.picks.map(pickHtml).join('');
-  wirePicks($('dPicks'));
+  wirePicks($('dPicks')); renderTaste();
   if (dHist.length) renderChat();
   $('dDrops').innerHTML = D.drops.length ? D.drops.map((x) => {
     const n = x.items.length, done = x.items.filter((i) => i.status === 'done').length;
     return `<div class="vitem"><div class="meta">${new Date(x.startedAt).toLocaleTimeString()}${x.outfit ? ' · outfit: ' + esc(x.outfit) : ''}${x.cost ? ' · ' + money2(x.cost) : ''}${x.hasGuy ? ' · 2 people' : ''}</div>
       ${x.summary ? `<div class="why">${esc(x.summary)}</div>` : ''}
-      ${x.status === 'error' ? `<div class="status err">❌ ${esc(x.error)}</div>`
+      ${x.status === 'error' ? `<div class="status err">❌ ${esc(x.error)}</div><div class="links">${x.src ? '' : `<button data-up="${x.id}">⬆️ Upload the video</button>`}<button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`
         : x.status === 'done' ? `<div class="status ok">✅ Ready: ${done} copies</div>`
         : x.status === 'trim' ? `<div class="status">Downloaded. Pick the part you want, then the AI plans it.</div><div class="links"><button data-trim="${x.id}">✂️ Trim and crop</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`
         : x.status === 'review' ? twistHtml(x)
@@ -1968,9 +2009,29 @@ async function dMake(body) {
   const removeText = $('dNoText').checked, review = $('dReview').checked;
   const auds = dAud.length ? dAud : D.audiences.slice(0, 4);
   if (!review && !confirm(`Make this video?\n\nWan 3.0 ${dRes}, up to about ${money2(wanPrice(dRes, 15))} (15 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen one copy without text and 5 or more with different texts, for Instagram + TikTok (free).`)) return;
-  try { await dApi('/make', { ...body, audiences: auds, resolution: dRes, removeText, review }); dLoad(); $('d3').scrollIntoView({ behavior: 'smooth' }); }
+  try { tSeen.add((await dApi('/make', { ...body, audiences: auds, resolution: dRes, removeText, review })).id); dLoad(); $('d3').scrollIntoView({ behavior: 'smooth' }); }
   catch (e) { alert(e.message); }
 }
+// ---- her own file: for Instagram videos, which cannot be downloaded without a login ----
+let dUpFor = {};                    // the failed video this upload replaces
+$('dUp').onclick = () => { dUpFor = {}; $('dFile').click(); };
+$('dFile').onchange = () => {
+  const f = $('dFile').files[0], extra = dUpFor; $('dFile').value = ''; if (!f) return;
+  $('dUpS').scrollIntoView({ block: 'center' });
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/recreate/upload');
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.setRequestHeader('x-filename', encodeURIComponent(f.name || 'video.mp4'));
+  xhr.setRequestHeader('x-dash-pass', pass());
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) setStatus('dUpS', `<span class="spin"></span>${e.loaded < e.total ? `Uploading ${Math.round(e.loaded / e.total * 100)}%` : 'Reading the video'}…`); };
+  xhr.onload = () => {
+    let j = {}; try { j = JSON.parse(xhr.responseText); } catch {}
+    if (xhr.status !== 200) return setStatus('dUpS', esc(j.error || ('Upload failed: HTTP ' + xhr.status)), 'err');
+    setStatus('dUpS', ''); dMake({ ...extra, jobId: j.jobId });
+  };
+  xhr.onerror = () => setStatus('dUpS', 'Upload failed, check your connection and try again.', 'err');
+  xhr.send(f);
+};
 $('dAdd').onclick = async () => {
   const url = $('dUrl').value.trim(); if (!url) return;
   try { D = await dApi('/picks', { url, source: 'manual' }); $('dUrl').value = ''; renderD(); }
