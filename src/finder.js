@@ -194,8 +194,6 @@ their cover image, and her message.
   person, and never make fun of race, weight or looks.
 - searchWider: true when she wants a video or a fresh concept and these candidates do not really offer it.
 - Prefer videos with one clear adult woman as the main person and a simple idea that can be recreated in 15 seconds.
-- Only pick videos where everyone is clearly an adult, and nothing with a school or student theme. Adults who are short, petite or
-  have a young face are fine in a normal adult setting like a gym, a date, a home or a job. When you honestly cannot tell if someone is an adult, skip it.
 - why: one short sentence on why it took off and why it fits her.
 - hook: new on-screen text that fits the twist, 3 to 9 words, no emojis. caption: one short new caption. Never copy the original.
 - reply: 1 to 3 short, friendly sentences. It must match your picks: with no picks, never say you found a video.
