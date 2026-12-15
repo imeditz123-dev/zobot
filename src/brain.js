@@ -5,10 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { config } from './config.js';
 import { noteGemini } from './alerts.js';
+import { calmProfile, likesBeingBelow } from './convo.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const TEMPLATE = readFileSync(join(__dirname, '..', 'prompts', 'system-prompt.md'), 'utf8')
-  .split('\n---\n').slice(1).join('\n---\n').trim();
+// Fixed part (who she is, how she talks) and the part about this fan and this moment.
+const [RULES, MOMENT, KINK] = readFileSync(join(__dirname, '..', 'prompts', 'system-prompt.md'), 'utf8')
+  .replace(/\r\n/g, '\n').split('\n---\n').slice(1).map((s) => s.trim());
 
 function fill(str, vars) {
   return str.replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? '').toString());
@@ -40,45 +42,52 @@ async function withRetry(fn, { attempts = 4, baseMs = 1500 } = {}) {
 }
 
 // The structured decision we want back (shared JSON schema for both providers).
+// The first three make the AI read the situation before it writes. They are never sent.
 const DECISION_SCHEMA = {
+  he_means: { type: 'string', description: 'One short sentence: what his unanswered messages mean and who or what he is talking about.' },
+  he_wants: { type: 'string', description: 'One short sentence: what he wants from you right now (an answer, attention, to see something specific, to calm down, to leave...).' },
+  your_move: { type: 'string', description: 'One short sentence: how you answer exactly that, and whether something goes out with it (only if READY), he should open the LOCKED one, or you send him to your page.' },
   messages: { type: 'array', items: { type: 'string' },
     description: '1-2 short messages to send in order. Usually one; occasionally two for a natural texting feel.' },
   known_name: { type: 'string', description: "The fan's real name if known/just learned, else empty." },
   start_progression_id: { type: 'string', description: 'Id of a progression to BEGIN now, or empty. Only when timing is right.' },
   offer_next_ppv: { type: 'boolean', description: 'True only if fan is clearly interested, PPV available, and it feels natural now.' },
   fan_declined_ppv: { type: 'boolean', description: 'True ONLY if the fan clearly refused to BUY a PAID offer (e.g. "too expensive", "can\'t afford", "no thanks", "not paying"). NOT for free content, NOT for enthusiasm, teasing, or being playful. When unsure, false.' },
-  fan_requesting_content: { type: 'boolean', description: 'True if the fan is explicitly asking for more content right now ("send me something", "got videos?", "show me more"). False otherwise.' },
+  fan_requesting_content: { type: 'boolean', description: 'True if he asks to see more right now ("send me something", "got videos?", "show me more", "i wanna see that ass") or says yes to something you offered to show. False otherwise.' },
   ppv_price_adjust_pct: { type: 'integer', description: 'When offering a PAID step, a slight price nudge as a percent (negative = small discount for a hesitant/price-sensitive fan, positive = for an eager big spender). 0 = use the set price. Kept small (the system clamps it). Ignored for free steps.' },
   interest_level: { type: 'integer', description: '0-10, how warm this fan is toward buying right now.' },
   relationship_stage: { type: 'string', enum: ['new', 'warming', 'engaged', 'loyal'] },
   updated_interests: { type: 'string', description: 'What this fan is into (topics/kinks/hobbies).' },
-  updated_summary: { type: 'string', description: 'Refreshed rolling memory: name, pet name, likes, how they like to be talked to.' },
+  updated_summary: { type: 'string', description: 'Refreshed memory, 2 to 5 sentences: who he is, what you two talked about, what he likes and how he likes to be talked to, what he bought or unlocked, anything left open between you. Keep what still matters from the old one.' },
   new_facts: { type: 'array', items: { type: 'string' },
-    description: 'NEW durable facts to remember forever (pets, job, birthday, promises). Empty if none.' },
+    description: 'NEW durable facts to remember forever (pets, job, city, birthday, what he unlocked, what he said he loves, promises). Empty if none.' },
   ignore_fan: { type: 'boolean', description: 'LAST RESORT. True ONLY when the fan is being genuinely annoying/disrespectful/weird and NOT listening after you have ALREADY told them the same thing multiple times (e.g. relentlessly demanding your socials, repeatedly calling you a bot, insulting you). Setting true means you say NOTHING and leave them on read to cool off. Do NOT use for normal pushiness, a first refusal, or anything you can still handle with a reply. When unsure, false.' },
 };
 
-function buildSystem(ctx) {
-  const history = ctx.history
-    .map((m) => {
-      const who = m.role === 'fan' ? (ctx.fan.display_name || 'Fan')
-        : m.role === 'creator' ? 'You(human)' : ctx.bot_name;
-      return `${who}: ${m.content}`;
-    })
-    .join('\n');
+const HOUR = 3600_000;
+// The chat as she would scroll through it: who said what, with a marker when time passed and for photos and videos.
+function chatLines(history) {
+  let last = 0;
+  return history.map((m) => {
+    const at = m.created_at ? new Date(m.created_at).getTime() : 0, gap = last && at ? at - last : 0;
+    if (at) last = at;
+    const pause = gap > 2 * HOUR ? `(${gap > 36 * HOUR ? `${Math.round(gap / 24 / HOUR)} days` : `${Math.round(gap / HOUR)} hours`} later)\n` : '';
+    const ppv = (m.content || '').match(/^📎 \[PPV step \d+ ([^\]]+)\] ?([\s\S]*)$/);
+    const text = ppv ? `[you sent a photo or video, ${ppv[1] === 'FREE' ? 'free' : `${ppv[1]} to unlock`}, with the text "${ppv[2]}"]` : (m.content || '').trim() || '[a photo or video]';
+    return `${pause}${m.role === 'fan' ? 'HIM' : 'YOU'}: ${text}`;
+  }).join('\n');
+}
 
-  const progList = (ctx.availableProgressions || [])
-    .map((p) => `- id ${p.id} · "${p.name}" (tier: ${p.tier}${p.completed ? ', already completed' : ''})`)
-    .join('\n') || '(none available)';
-  const thinkingNote = ctx.thinking_mode
-    ? 'THINKING MODE is on: you decide if/when to start one of these based on rapport, engagement, and spending. Do not start one too early — build the relationship first unless they are asking for content.'
-    : 'You only progress the fan through their currently-assigned progression; do not start a new one on your own.';
-
-  const base = fill(TEMPLATE, {
+/** Returns { system, user }: the fixed rules, and everything about this fan and this moment. */
+export function buildPrompt(ctx) {
+  const history = ctx.history || [];
+  const lastMine = history.findLastIndex((m) => m.role !== 'fan');
+  const open = (ctx.availableProgressions || []).filter((p) => !p.completed);
+  const vars = {
     bot_name: ctx.bot_name,
-    persona: ctx.persona,
-    style_guide: ctx.style_guide || '(use the persona voice)',
-    facts: ctx.facts || '(none)',
+    persona: calmProfile(ctx.persona),
+    style_guide: calmProfile(ctx.style_guide) || '(use the persona voice)',
+    facts: calmProfile(ctx.facts) || '(none)',
     emoji_frequency: ctx.emoji_frequency || 10,
     known_name: ctx.fan.known_name || 'unknown',
     display_name: ctx.fan.display_name || 'there',
@@ -86,48 +95,37 @@ function buildSystem(ctx) {
     interests: ctx.fan.interests || '(unknown so far)',
     total_spend: ((ctx.fan.total_spend_cents || 0) / 100).toFixed(2),
     summary: ctx.fan.summary || '(nothing yet)',
-    key_facts: ctx.fan.key_facts || '(none recorded yet)',
-    history: history || '(no prior messages)',
-    recent_bot_lines: ctx.history.filter((m) => m.role === 'bot').slice(-6).map((m) => `- ${m.content}`).join('\n') || '(none yet)',
-    storyline_name: ctx.storyline?.name || '(none)',
-    storyline_description: ctx.storyline?.description || '',
-    current_step: ctx.fan.current_step || 0,
-    total_steps: ctx.steps?.length || 0,
-    next_step_teaser: ctx.nextStep?.teaser || '(no further steps)',
-    next_step_price: ctx.nextStep ? (ctx.nextStep.price_cents === 0 ? 'free' : `$${(ctx.nextStep.price_cents / 100).toFixed(2)}`) : 'n/a',
-    next_step_notes: ctx.nextStep?.notes || '',
-    ppv_availability: ctx.ppv_availability || 'PPV offers are allowed if the moment is right.',
-    available_progressions: progList,
-    thinking_mode_note: thinkingNote,
-  });
-  // The fan just sent a photo/video — give the bot Fanvue's description so it reacts to the
-  // ACTUAL image instead of complimenting blindly.
-  let sys = base;
+    key_facts: ctx.fan.key_facts || '(none yet)',
+    already_sent: ctx.already_sent || '(nothing yet)',
+    ppv_availability: ctx.ppv_availability || 'Nothing can be sent right now. He can unlock posts on your page.',
+    progression_note: ctx.thinking_mode && open.length > 1
+      ? `Sets you could start with him instead (start_progression_id, only when one clearly fits better what he is into, else leave it empty):\n${open.map((p) => `- id ${p.id} "${p.name}" (${p.tier})`).join('\n')}` : '',
+    history: chatLines(lastMine >= 0 ? history.slice(0, lastMine + 1) : []) || '(this is the start)',
+    recent_bot_lines: history.filter((m) => m.role === 'bot' && !m.content?.startsWith('📎')).slice(-12).map((m) => `- ${m.content}`).join('\n') || '(none yet)',
+    unanswered: chatLines(history.slice(lastMine + 1)) || '(nothing new)',
+    my_last: history.slice(0, lastMine + 1).filter((m) => m.role !== 'fan' && !m.content?.startsWith('📎')).at(-1)?.content || '(nothing yet)',
+  };
+  // He was never asked or never answered, and then types one single word like "Mir": that is his name, not half a sentence.
+  const word = (history.at(-1)?.role === 'fan' && history.at(-1).content || '').trim();
+  if (!ctx.fan.known_name && /^[A-Z][a-z]{1,11}[.!]?$/.test(word) && !/^(Yes|Yeah|Yea|Yep|No|Nah|Nope|Ok|Okay|Hey|Hi|Hello|Sure|Please|Thanks|Damn|Wow|Why|What|How|Where|When|Who|Lol|Haha|More|Baby|Babe|Maybe|Nice|Good|Right|True|Bet|Same|Really|Nothing|Same|Cool|Send|Both|Always|Never|Now|Soon|Sorry|Fuck|Shit|Done|Goodnight)\b/.test(word)) vars.unanswered += `\n(${word} is very likely his name)`;
+  let user = fill(MOMENT, vars);
+  // The fan just sent a photo/video: say what is in it, so she reacts to the ACTUAL picture.
   if (ctx.fan_media_note) {
-    sys += `\n\n## 📸 THE FAN JUST SENT YOU A PHOTO/VIDEO — react to it FIRST!\nWhat's actually in it: "${ctx.fan_media_note}"\n` +
-      `Your VERY FIRST message must be your reaction to this photo/video — react to it BEFORE any ` +
-      `other topic, question, or agenda, the way a real person immediately responds to a pic someone ` +
-      `just sent. Be natural and specific about what's actually in it (their face, body, what they're ` +
-      `doing, the vibe). This is the ONE time physical compliments are earned — keep it real, not over ` +
-      `the top. If it's sexual/explicit, match that energy. NEVER lead with something else and mention ` +
-      `the pic later — that reads as fake and delayed.`;
+    user += `\n\nHE JUST SENT YOU A PHOTO OR VIDEO. What is in it: "${ctx.fan_media_note}"\nReact to it first, naturally and about what is really there. `
+      + 'He put himself out there, so make him feel good about it. Never act as if he sent nothing.';
   }
-  // On a regenerate pass, hard-ban the lines that just got rejected as repeats.
-  if (ctx.avoid?.length) {
-    sys += '\n\n## ⛔⛔ HARD BAN (you just tried these and they were REJECTED as repetitive)\n' +
-      'Do NOT reuse ANY word, phrase, structure, theme, or image from these:\n' +
-      ctx.avoid.map((l) => `- ${l}`).join('\n') +
-      '\n\nNow ACTUALLY ANSWER what the fan just asked, with fresh SPECIFIC content. If they asked ' +
-      'an open question (e.g. "what\'s the freakiest thing you\'ve done", "tell me about yourself"), ' +
-      'MAKE UP a concrete, believable answer in character and TELL them — do not deflect with a ' +
-      'vague flirty one-liner, do not dodge, do not just tease. Give them a real reply to their ' +
-      'actual question. Completely different words and structure from the banned lines above.';
+  if (ctx.sending === true) user += '\n\nDECIDED: the READY one goes out right after your message. Write the text that leads into it. Do not send him to your page in this one.';
+  if (ctx.sending === false && ctx.fix?.length) user += '\n\nNothing is attached to this reply.';
+  // Second try: say exactly what was wrong with the first one.
+  if (ctx.fix?.length) {
+    user += `\n\nYOUR FIRST TRY WAS NOT GOOD ENOUGH:\n${ctx.fix.map((f) => `- "${f.text}": ${f.why}`).join('\n')}\n`
+      + 'Write a new one with other words and another idea, that answers what he said.';
   }
-  return sys;
+  return { system: fill(RULES, { ...vars, kink: likesBeingBelow(history) ? KINK : '' }), user };
 }
 
 // ---------- provider: Anthropic (Claude) ----------
-async function decideAnthropic(system) {
+async function decideAnthropic({ system, user }) {
   const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
   const tool = {
     name: 'respond',
@@ -136,11 +134,11 @@ async function decideAnthropic(system) {
   };
   const res = await withRetry(() => anthropic.messages.create({
     model: config.anthropic.model,
-    max_tokens: 1024,
+    max_tokens: 1500,
     system,
     tools: [tool],
     tool_choice: { type: 'tool', name: 'respond' },
-    messages: [{ role: 'user', content: 'Continue the conversation now based on everything above.' }],
+    messages: [{ role: 'user', content: user }],
   }));
   const toolUse = res.content.find((c) => c.type === 'tool_use');
   if (!toolUse) throw new Error('Claude returned no structured response');
@@ -161,12 +159,12 @@ const SAFETY_SETTINGS = [
 // When Gemini's billing is broken (402 "credits depleted") every model fails the same way. Skip it
 // for a while so each reply goes straight to the fallback instead of failing first.
 let geminiBlockedUntil = 0;
-async function decideGemini(system) {
+async function decideGemini({ system, user }) {
   if (Date.now() < geminiBlockedUntil) throw new Error('gemini skipped: billing/credits problem (rechecking every 10 min)');
   const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
   const generationConfig = {
     responseMimeType: 'application/json',
-    responseSchema: { type: 'object', properties: DECISION_SCHEMA, required: Object.keys(DECISION_SCHEMA) },
+    responseSchema: { type: 'object', properties: DECISION_SCHEMA, required: Object.keys(DECISION_SCHEMA), propertyOrdering: Object.keys(DECISION_SCHEMA) },
   };
   // Try the primary model (with retries), then fall back to the next model if it's
   // overloaded/rate-limited — so one model being down doesn't stop the bot.
@@ -176,7 +174,7 @@ async function decideGemini(system) {
   for (const modelName of models) {
     try {
       const model = genAI.getGenerativeModel({ model: modelName, systemInstruction: system, generationConfig, safetySettings: SAFETY_SETTINGS });
-      const res = await withRetry(() => model.generateContent('Continue the conversation now based on everything above.'));
+      const res = await withRetry(() => model.generateContent(user));
       if (modelName !== config.gemini.model) console.warn(`[brain] used fallback model ${modelName}`);
       noteGemini(true);
       return JSON.parse(res.response.text());
@@ -197,11 +195,11 @@ async function decideGemini(system) {
 // ---------- provider: OpenRouter (UNCENSORED fallback, allows NSFW) ----------
 // Used only when the primary model refuses/blocks an explicit message. OpenRouter hosts
 // uncensored roleplay models, so this is the "last resort that always answers" in the chain.
-async function decideOpenRouter(system) {
+async function decideOpenRouter({ system, user }) {
   const schemaHint =
-    '\n\nRespond with ONLY a JSON object (no prose, no code fences) containing these keys: ' +
-    Object.keys(DECISION_SCHEMA).join(', ') +
-    '. "messages" is an array of 1-2 short strings to send to the fan.';
+    '\n\nRespond with ONLY a JSON object (no prose, no code fences) containing these keys:\n' +
+    Object.entries(DECISION_SCHEMA).map(([k, v]) => `${k} (${v.type}): ${v.description || (v.enum || []).join(' | ')}`).join('\n') +
+    '\nUse exactly this order.';
   const res = await withRetry(() =>
     fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -216,8 +214,8 @@ async function decideOpenRouter(system) {
         temperature: 0.9,
         response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: system + schemaHint },
-          { role: 'user', content: 'Continue the conversation now based on everything above. Reply as JSON only.' },
+          { role: 'system', content: system },
+          { role: 'user', content: user + schemaHint },
         ],
       }),
     }).then(async (r) => {
@@ -244,12 +242,12 @@ function normalizeMessages(raw) {
  * (content filter), escalate to the UNCENSORED OpenRouter model that allows NSFW.
  */
 export async function decide(ctx) {
-  const system = buildSystem(ctx);
+  const prompt = buildPrompt(ctx);
 
   // 1) Primary provider.
   let raw, primaryErr;
   try {
-    raw = config.llmProvider === 'anthropic' ? await decideAnthropic(system) : await decideGemini(system);
+    raw = config.llmProvider === 'anthropic' ? await decideAnthropic(prompt) : await decideGemini(prompt);
   } catch (e) {
     primaryErr = e;
     console.warn(`[brain] primary provider blocked/failed: ${String(e?.message || '').slice(0, 140)}`);
@@ -261,7 +259,7 @@ export async function decide(ctx) {
   if (messages.length === 0 && config.openrouter.apiKey) {
     console.warn('[brain] escalating to uncensored fallback (OpenRouter) — primary said nothing');
     try {
-      const orRaw = await decideOpenRouter(system);
+      const orRaw = await decideOpenRouter(prompt);
       const orMsgs = normalizeMessages(orRaw);
       if (orMsgs.length > 0) { raw = orRaw; messages = orMsgs; }
     } catch (e) {

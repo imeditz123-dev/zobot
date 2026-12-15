@@ -184,6 +184,11 @@ export async function logMessage(fan_uuid, role, content, fanvue_message_uuid = 
   for (const m of data || []) bus.emit('db:message', m);
 }
 
+/** Adds what is in a photo or video he sent to the stored message, so it stays part of the chat. */
+export async function describeMessage(fanvue_message_uuid, content) {
+  if (fanvue_message_uuid) await db.from('messages').update({ content }).eq('fanvue_message_uuid', fanvue_message_uuid).eq('role', 'fan');
+}
+
 // All media UUIDs this fan has already received, and which were purchased.
 export async function fanMediaHistory(fan_uuid) {
   const { data } = await db
@@ -302,6 +307,18 @@ export async function getVaultByUuids(uuids) {
   // Preserve the order the step defined them in.
   const byUuid = new Map((data || []).map((m) => [m.uuid, m]));
   return uuids.map((u) => byUuid.get(u) || { uuid: u, title: null, media_type: null });
+}
+
+// What is in each vault photo/video, so the bot only teases what is really there. Map uuid -> { title, media_type, description }.
+// The vault hardly changes: read once every 6 hours.
+let _notes = null, _notesAt = 0;
+export async function vaultNotes() {
+  if (_notes && Date.now() - _notesAt < 6 * 3600_000) return _notes;
+  const { data, error } = await db.from('vault_media').select('uuid, title, media_type, description');
+  if (error) return _notes || new Map();
+  _notes = new Map((data || []).map((m) => [m.uuid, { ...m, description: String(m.description || '').slice(0, 260) }]));
+  _notesAt = Date.now();
+  return _notes;
 }
 
 // --- Progression CRUD (dashboard) -------------------------------

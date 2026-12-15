@@ -1,6 +1,7 @@
 import { fanvue } from './fanvue.js';
 import { decide, describeMedia } from './brain.js';
 import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform, stripRoleplay, isBareAction, claimsSentContent, isBareGreeting } from './text.js';
+import { easePetNames, likesBeingBelow, lostHim, windingDown, asksForContent, dropFiller, offerBlock, problemWith, promisesContent, whatsInside } from './convo.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -81,6 +82,7 @@ export async function runCycle() {
 const MAX_PARALLEL_REPLIES = 6;
 const replying = new Set();
 const replyQueue = [];
+const unseenMedia = new Map();   // fan -> what was in the photo she has not reacted to yet
 function startReply(uuid, chat, settings) {
   if (!uuid || replying.has(uuid) || replyQueue.some((q) => q.uuid === uuid)) return;
   replyQueue.push({ uuid, chat, settings });
@@ -218,12 +220,15 @@ export async function handleChat(chat, settings) {
   const lastIdx = fan.last_fan_message_uuid
     ? sorted.findIndex((m) => msgUuid(m) === fan.last_fan_message_uuid) : -1;
   const newMediaUuids = [];
-  for (let i = lastIdx + 1; i < sorted.length; i++) {
+  const mediaMsgs = [];      // his new messages that are only a photo or video
+  const lastOut = sorted.findLastIndex((m) => !msgIsFromFan(m, userUuid) && !isAutomated(m));
+  for (let i = (lastIdx >= 0 ? lastIdx : lastOut) + 1; i < sorted.length; i++) {
     if (msgIsFromFan(sorted[i], userUuid)) {
       await db.logMessage(userUuid, 'fan', msgText(sorted[i]), msgUuid(sorted[i]));
       // Did the fan attach a photo/video? Collect its media so we can "see" it below.
       if (sorted[i].hasMedia || sorted[i].mediaUuids?.length) {
         for (const u of sorted[i].mediaUuids || []) newMediaUuids.push(u);
+        mediaMsgs.push(sorted[i]);
       }
     }
   }
@@ -282,8 +287,17 @@ export async function handleChat(chat, settings) {
       fanMediaNote = descs.join(' || ').slice(0, 700);
       if (!fanMediaNote && mediaKind) fanMediaNote = `(the fan sent a ${mediaKind} — couldn't analyze it, so acknowledge it warmly and playfully without inventing specific details)`;
     } catch (e) { console.warn(`[loop] fan media analyze failed (${userUuid}): ${e.message}`); }
+    if (fanMediaNote) {
+      unseenMedia.set(userUuid, { note: fanMediaNote, at: Date.now() });
+      // Keep it in the chat history too, or a later reply only sees an empty message.
+      for (const m of mediaMsgs) await db.describeMessage(msgUuid(m), `${msgText(m)} [he sent a photo or video: ${fanMediaNote.slice(0, 250)}]`.trim()).catch(() => {});
+    }
     if (fanMediaNote) console.log(`[loop] ${userUuid} sent media — vision note: ${fanMediaNote.slice(0, 60)}`);
   }
+
+  // He sent a photo and texted again before she answered: that reply was dropped, so react to the photo now.
+  const missed = unseenMedia.get(userUuid);
+  if (!fanMediaNote && missed && Date.now() - missed.at < 30 * 60_000) fanMediaNote = missed.note;
 
   // ---- WHAT'S ALREADY BEEN DELIVERED (so we resume at the right stage, never re-send) ----
   const withSteps = await db.listStorylinesWithSteps(); // ordered by order_index
@@ -339,12 +353,23 @@ export async function handleChat(chat, settings) {
       console.log(`[loop] ${userUuid} finished intro + 24h passed — advanced to "${storyline?.name}"`);
     }
   }
-  const history = await db.recentMessages(userUuid, 35);
+  const history = await db.recentMessages(userUuid, 60);
 
   const deliveredStepIds = new Set(steps.filter(stepDone).map((s) => s.id));
   // nextStep = first step they haven't completed. A PAID step WE sent but they DIDN'T buy is NOT
   // "done" (it has a 'sent' progress row), so nextStep stays on it — we retry the SAME step later.
-  const nextStep = steps.find((s) => !deliveredStepIds.has(s.id)) || null;
+  let nextStep = steps.find((s) => !deliveredStepIds.has(s.id)) || null;
+  // What he wrote since her last message, and whether he is asking to see something.
+  const unanswered = sorted.slice(lastOut + 1).filter((m) => msgIsFromFan(m, userUuid));
+  const resting = windingDown(msgText(newestFan)), lost = lostHim(msgText(newestFan));
+  const askingNow = !resting && unanswered.some((m) => asksForContent(msgText(m)));
+  // Everything in this set is sent: the first step of the next set he has not seen is up. It waits for the break between sets,
+  // unless he asks for more. (It used to wait always, so a fan who had just bought everything could beg for an hour and get nothing.)
+  const finishedSet = steps.length > 0 && !nextStep;
+  if (finishedSet && (settings.thinking_mode || storyline?.is_starting)) {
+    const up = withSteps.find((s) => s.active !== false && s.id !== storyline?.id && s.steps.some((st) => !stepDone(st)));
+    nextStep = up?.steps.find((st) => !stepDone(st)) || null;
+  }
   const isResendStep = Boolean(nextStep && sentIds.has(nextStep.id)); // sent before, still not unlocked
   const availableProgressions = withSteps
     .filter((s) => s.active !== false)
@@ -357,7 +382,7 @@ export async function handleChat(chat, settings) {
 
   // If they've finished the current progression (all steps delivered), start the
   // between-progression buffer so the bot won't immediately jump to a new one.
-  if (storyline && steps.length > 0 && !nextStep && !fan.next_progression_allowed_at) {
+  if (storyline && finishedSet && !fan.next_progression_allowed_at) {
     const buf = settings.new_progression_buffer_minutes ?? 1440;
     await db.updateFan(userUuid, { next_progression_allowed_at: new Date(Date.now() + buf * 60_000).toISOString() });
     fan.next_progression_allowed_at = new Date(Date.now() + buf * 60_000).toISOString();
@@ -384,22 +409,25 @@ export async function handleChat(chat, settings) {
   const resendAllowed = isResendStep && !coolNow && cooledAlready;
   const paidNext = Boolean(nextStep && (nextStep.price_cents || 0) > 0);
   const warmEnough = (fan.interest_level || 0) >= (paidNext ? 6 : 3);
-  const nextPriceStr = nextStep ? (paidNext ? `$${(nextStep.price_cents / 100).toFixed(2)}` : 'FREE') : '';
-  const ppv_availability = (coolNow && isNewFan)
-    ? `Do NOT offer, mention, or hint at ANY paid content. This is a NEW fan who didn't buy — they'll auto-renew their sub soon regardless, so there's ZERO need to sell. Just chat like a normal, fun, easygoing girl and build a real connection. No selling, no pressure, no shy act — just be genuine and keep them enjoying the conversation.`
-    : coolNow
-    ? `PPV is ON COOLDOWN (they declined or ignored a paid unlock). Do NOT offer, mention, or hint at paid content. Switch into a sweet, SHY, innocent-girl vibe — a little bashful, soft, with the occasional light playful tease, but mostly just rebuild rapport and connection. No selling at all right now.`
-    : resendAllowed
-      ? `The cooldown has passed, so you're ALLOWED to re-offer the same locked content — but ONLY when the moment is genuinely flirty/hot. If you're mid a flat/normal topic (sports, work, daily life), do NOT drop the PPV in; steer things sexual first and offer once there's tension. If they're not feeling it, just keep chatting.`
-      : isResendStep
-        ? `You sent a PAID PPV they have NOT unlocked yet (confirmed — they really didn't open it). Do NOT resend or offer NEW content. Give a DIRECT call-to-action to open it: if they're ignoring it or asking what's inside — "open it n see 😏", "unlock it babe i think u'll like what u see". After a couple messages with it still not opened, you may hit them with a soft guilt CTA ONCE: "u didn't even open what i sent :(", "kinda hurts u haven't opened it yet 🥺". Be clear it's the locked message. Say it once — don't nag on repeat.`
-        : !nextStep
-          ? 'No further PPV steps are available for this fan right now.'
-          : sinceStep < suggested
-            ? `PPV is available, but suggested pacing is ~${suggested} fan messages since the last step and only ${sinceStep} have passed. Prefer to wait unless the fan is actively asking for content.`
-            : !warmEnough
-              ? `The next step (${nextPriceStr} unlock) is available, but this fan isn't warm enough yet — build more attraction/flirtation first, don't offer cold.`
-              : `The next step is a ${nextPriceStr} unlock: "${nextStep.teaser || ''}". You SHOULD move toward offering it — BUT timing matters: only drop it when there's real flirting/sexual TENSION in the moment. If the convo is currently on a flat/normal topic (sports, work, day-to-day), do NOT force the PPV into it — first steer things flirty and build a little heat, THEN offer it naturally. A PPV dropped into a random non-sexual moment feels robotic and kills the sale.`;
+  // The break between two sets. Asking for more ends it.
+  const onBreak = Boolean(fan.next_progression_allowed_at && new Date(fan.next_progression_allowed_at) > new Date()
+    && (finishedSet || (fan.current_step || 0) === 0));
+  const notes = await db.vaultNotes().catch(() => new Map());
+  // He just bought one: the next paid one waits for two of his messages, also when he asks. First a moment with what he got.
+  // (After a free teaser the paid one may follow right away when he asks, that is what the teaser is for.)
+  const lastSent = [...progressRows].sort((a, b) => new Date(a.sent_at || 0) - new Date(b.sent_at || 0)).at(-1);
+  const justGot = paidNext && (lastSent?.price_cents || 0) > 0 && sinceStep <= 2;
+  const offerState = resting ? 'rest' : !nextStep ? 'none'
+    : isResendStep && !resendAllowed ? (coolNow && !askingNow ? 'break' : 'locked')
+      : coolNow ? 'break'
+        : justGot ? 'fresh'
+        : (lost || onBreak || sinceStep < suggested || !warmEnough) && !askingNow ? 'early' : 'ready';
+  const ppv_availability = offerBlock({ state: offerState, step: nextStep, inside: whatsInside(nextStep, notes), asking: askingNow, isNew: isNewFan });
+  const allSteps = new Map(withSteps.flatMap((s) => s.steps.map((st) => [st.id, st])));
+  const already_sent = progressRows.filter((p) => allSteps.has(p.step_id)).slice(-12).map((p) => {
+    const st = allSteps.get(p.step_id), paid = (p.price_cents || 0) > 0;
+    return `- "${st.teaser || 'one'}" (${whatsInside(st, notes).slice(0, 120) || 'photo or video'}): ${!paid ? 'a gift, he has it' : p.status === 'purchased' ? `he BOUGHT it for $${(p.price_cents / 100).toFixed(2)}` : 'locked, not opened yet'}`;
+  }).join('\n');
 
   // ---- DECIDE ----
   const decideCtx = {
@@ -410,13 +438,13 @@ export async function handleChat(chat, settings) {
     emoji_frequency: settings.emoji_frequency,
     thinking_mode: settings.thinking_mode,
     availableProgressions,
-    fan, history, storyline, steps, nextStep, ppv_availability,
+    fan, history, storyline, steps, nextStep, ppv_availability, already_sent,
     fan_media_note: fanMediaNote,
   };
   const decision = await decide(decideCtx);
-  // Closure so sendReply can ask for a fresh, non-repetitive reply if everything it produced
-  // duplicates recent lines (avoids going silent while still killing repetition).
-  const regenerate = (avoid) => decide({ ...decideCtx, avoid });
+  if (decision.he_wants) console.log(`[loop] ${userUuid} wants: ${String(decision.he_wants).slice(0, 110)} | move: ${String(decision.your_move || '').slice(0, 110)}`);
+  // So sendReply can ask for a better reply and say what was wrong. fix: [{ text, why }]
+  const regenerate = (fix, sending) => decide({ ...decideCtx, fix, sending });
 
   // If the model produced NO messages (e.g. a content filter blocked the reply), do NOT
   // mark this fan message as handled — otherwise the bot goes permanently silent on this
@@ -441,11 +469,11 @@ export async function handleChat(chat, settings) {
   }
 
   // ---- THINKING MODE: begin a progression when the AI judges it's time ----
-  let justAssigned = false;
+  let justAssigned = false, assignedStep = null;
   if (settings.thinking_mode && decision.start_progression_id) {
     const pick = availableProgressions.find((p) => p.id === decision.start_progression_id && !p.completed);
     // The between-progression buffer is skipped if the fan is actively asking for content.
-    const bufferOk = decision.fan_requesting_content
+    const bufferOk = decision.fan_requesting_content || askingNow
       || !fan.next_progression_allowed_at || new Date(fan.next_progression_allowed_at) <= new Date();
     const currentDone = !fan.current_storyline_id || (fan.current_step || 0) === 0
       || availableProgressions.find((p) => p.id === fan.current_storyline_id)?.completed;
@@ -453,6 +481,7 @@ export async function handleChat(chat, settings) {
       await db.updateFan(userUuid, { current_storyline_id: pick.id, current_step: 0, messages_since_last_step: 0 });
       fan.messages_since_last_step = 0;
       justAssigned = true;
+      assignedStep = withSteps.find((s) => s.id === pick.id)?.steps.find((st) => !stepDone(st) && !sentIds.has(st.id)) || null;
       console.log(`[loop] thinking mode assigned "${pick.name}" (${pick.tier}) to ${userUuid}`);
     }
   }
@@ -484,23 +513,16 @@ export async function handleChat(chat, settings) {
     messages_since_last_step: (fan.messages_since_last_step || 0) + 1,
   });
 
-  // Cooldown/decline hard-block the step; if we just assigned a NEW progression this
-  // cycle, don't also push its first step now — build rapport first. Also enforce the
-  // between-progression buffer before the FIRST step of a freshly-started progression.
-  // Between-progression buffer: block the first step of a freshly-started progression
-  // UNLESS the fan is explicitly asking for content.
-  const withinProgBuffer = fan.next_progression_allowed_at
-    && new Date(fan.next_progression_allowed_at) > new Date() && (fan.current_step || 0) === 0
-    && !decision.fan_requesting_content;
-  // HARD gap: never send PPV back-to-back — require a few fan messages since the last
-  // one (unless they're explicitly begging for content). Stops content-dumping.
-  const ppvGapOk = (fan.messages_since_last_step || 0) >= 3 || decision.fan_requesting_content;
-  // A freshly-sent paid step that's still pending (isResendStep but not yet past a cooldown)
-  // must NOT be re-sent — the bot nudges instead. Once the cooldown has passed, resendAllowed
-  // lets the SAME step go out again. Fresh (never-sent) steps offer normally.
-  const stepToOffer = (coolNow || decision.fan_declined_ppv || justAssigned || withinProgBuffer || !ppvGapOk
-    || (isResendStep && !resendAllowed))
-    ? null : nextStep;
+  // He asks for more, or says yes to something she offered.
+  const asking = !resting && (askingNow || Boolean(decision.fan_requesting_content));
+  // HARD gap: never two offers back to back, unless he asks. Stops content-dumping.
+  const ppvGapOk = (fan.messages_since_last_step || 0) >= 3 || asking;
+  // A freshly-sent paid step that's still pending must NOT be re-sent (she points at it instead). Once the cooldown has
+  // passed, resendAllowed lets the SAME step go out again. Fresh (never-sent) steps offer normally.
+  // A set the AI just picked starts with normal chat, unless he is asking right now.
+  const stepToOffer = (resting || coolNow || justGot || decision.fan_declined_ppv || !ppvGapOk) ? null
+    : justAssigned ? (asking ? assignedStep : null)
+      : ((onBreak && !asking) || (isResendStep && !resendAllowed)) ? null : nextStep;
 
   // Did the fan ACTUALLY bring up bots/AI recently? If not, the bot must not randomly defend
   // itself ("u think im a bot?") — that plants the idea and it kept doing it out of nowhere.
@@ -510,22 +532,25 @@ export async function handleChat(chat, settings) {
   // ANTI-STALL: a warm, calm fan with a fresh step waiting should NOT go dozens of messages with
   // no offer just because the model forgot to set offer_next_ppv (this stranded Sean for 73 msgs).
   // If it's clearly time and the vibe is fine, offer it even if the model didn't flag it.
-  const calmVibe = !fanAccusedBot && !decision.fan_declined_ppv;
-  // Only nudge an offer when THIS moment is actually hot — use the model's read of the CURRENT turn
-  // (decision.interest_level), NOT the stored interest (which stays high from earlier flirting and
-  // would fire a PPV into a flat topic like sports). Force it only if: the fan is BEGGING, or the
-  // moment is genuinely flirty/heated AND it's been a while with no offer.
+  const calmVibe = !fanAccusedBot && !lost && !decision.fan_declined_ppv;
+  // Only when THIS moment is hot (decision.interest_level is the read of the current turn, the stored one stays high from
+  // earlier flirting). It goes out when: the AI wants to, he is asking, her own words offer it, or it is heated and long overdue.
   const heatedNow = (decision.interest_level || 0) >= (paidNext ? 7 : 4);
-  if (stepToOffer && calmVibe && !decision.offer_next_ppv
-      && (decision.fan_requesting_content || (heatedNow && (fan.messages_since_last_step || 0) >= 10))) {
-    decision.offer_next_ppv = true;
-    console.log(`[loop] ${userUuid}: forcing offer — ${decision.fan_requesting_content ? 'fan begging' : 'heated moment + stalled'}`);
+  const offered = (decision.messages || []).some(promisesContent);
+  const interestNow = Math.max(decision.interest_level || 0, fan.interest_level || 0);
+  const wantsOut = (decision.offer_next_ppv && offerState !== 'early') || (calmVibe && (asking || (offered && offerState !== 'early') || (heatedNow && (fan.messages_since_last_step || 0) >= 10)));
+  const sending = Boolean(stepToOffer && wantsOut && (asking || interestNow >= (paidNext ? 6 : 3)));
+  // She wrote it without knowing that something goes out with it: let her write the lead-in.
+  if (sending && !decision.offer_next_ppv && !offered) {
+    const again = await regenerate(null, true).catch(() => null);
+    if (again?.messages?.length) decision.messages = again.messages;
+    console.log(`[loop] ${userUuid}: sending the next one, ${asking ? 'he is asking' : 'heated and overdue'}`);
   }
 
   // ---- SEND (human typing simulation + optional multi-message), non-blocking ----
   // Pass the message we're replying to; if the fan sends another before we finish
   // "reading + typing", we abort and let the next cycle reply to everything at once.
-  sendReply(userUuid, decision, stepToOffer, settings, msgUuid(newestFan), regenerate, fanAccusedBot, Boolean(fanMediaNote)).catch((e) =>
+  sendReply(userUuid, decision, sending ? stepToOffer : null, settings, msgUuid(newestFan), regenerate, fanAccusedBot, Boolean(fanMediaNote), { locked: offerState === 'locked' || (progressRows.length > 0 && sinceStep <= 6), below: likesBeingBelow(history) }).catch((e) =>
     console.error(`[loop] send failed (${userUuid}): ${e.message}`));
 }
 
@@ -575,7 +600,7 @@ async function sendOpener(userUuid, settings) {
  * typing delay before EACH message (supports 1-2 messages), then the optional PPV.
  * Re-checks human takeover before every send so you can always cut in.
  */
-async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, regenerate, fanAccusedBot, reactingToMedia) {
+async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, regenerate, fanAccusedBot, reactingToMedia, { locked = false, below = false } = {}) {
   // Stop this reply if YOU took over, OR the fan sent a newer message (they're still
   // typing) — in which case the next cycle replies to the whole burst at once.
   const shouldAbort = async () => {
@@ -600,7 +625,10 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
   if (stop) { console.log(`[loop] abort ${userUuid} (${stop})`); done(); return; }
 
   const fanRow = await db.getFan(userUuid);
-  const recentBot = await db.recentBotMessages(userUuid, 10);
+  const allBot = (await db.recentBotMessages(userUuid, 45)).filter((m) => !m.startsWith('📎'));
+  const recentBot = allBot.slice(0, 10);
+  const sending = Boolean(nextStep);        // a photo or video goes out right after the text
+  const rejected = [];                       // [{ text, why }], for the second try
   const lastBot = recentBot[0]; // most recent bot line (recentBotMessages is newest-first)
 
   const name = (fanRow?.known_name || '').trim();
@@ -633,25 +661,35 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
     out = out.filter((m) => !offersOffPlatform(m));
     // NEVER claim to have sent content (nothing is actually attached to a normal reply), and never
     // say "freebie" or "dms". The system sends real media only via the PPV mechanism.
-    out = out.filter((m) => !claimsSentContent(m));
+    out = out.filter((m) => !claimsSentContent(m) || ((sending || locked) && !/\b(dms?|freebie)\b/i.test(m)));
+    out = out.map((m) => easePetNames(dropFiller(m.replace(/\s*[\u2013\u2014]\s*/g, ' '), recentBot), recentBot));
+    // Brush-offs, worn out phrases, and offers with nothing attached never go out.
+    out = out.filter((m) => { const why = problemWith(m, { before: allBot, sending, below }); if (why) rejected.push({ text: m, why }); return !why; });
     // Kill the "…huh?" echo crutch if it was used recently (so it can't become a pattern).
     const endsHuh = (s) => /\bhuh\b[!?.\s]*$/i.test((s || '').trim());
     if (recentBot.some(endsHuh)) out = out.filter((m) => !endsHuh(m));
-    if (dropRepeats) out = out.filter((m) => !isTooSimilar(m, recentBot));
+    if (sending) out = out.filter((m) => { const same = isTooSimilar(m, [nextStep.teaser]); if (same) rejected.push({ text: m, why: 'that is the caption the app adds, answer him in your own words' }); return !same; });
+    if (dropRepeats) out = out.filter((m) => { const same = isTooSimilar(m, recentBot); if (same) rejected.push({ text: m, why: 'you already said almost the same' }); return !same; });
     return out;
   };
 
   let msgs = prepare(decision.messages);
   // If everything was a repeat, ask the model AGAIN for a fresh reply that actually answers the
   // fan — up to 2 tries. We never send a repeat; instead we insist on a genuinely new answer.
-  for (let attempt = 0; attempt < 2 && msgs.length === 0 && regenerate; attempt++) {
+  for (let attempt = 0; attempt < 3 && msgs.length === 0 && regenerate; attempt++) {
     try {
-      console.log(`[loop] reply for ${userUuid} was all repeats — regenerating (try ${attempt + 1})`);
-      const d2 = await regenerate(recentBot);
+      console.log(`[loop] reply for ${userUuid} rejected (${rejected.at(-1)?.why || 'filtered'}): writing a new one (try ${attempt + 1})`);
+      if (attempt === 2) rejected.push({ text: '(all of the above)', why: 'drop this whole back and forth. Tell him in plain, warm words that you want him or like talking to him, or ask him one easy question' });
+      const d2 = await regenerate(rejected.length ? rejected.slice(-4) : (decision.messages || []).map((text) => ({ text, why: 'it breaks one of the rules' })), sending);
       if (d2?.messages?.length) msgs = prepare(d2.messages);
     } catch (e) { console.warn(`[loop] regenerate failed for ${userUuid}: ${e.message}`); }
   }
-  if (msgs.length === 0) {
+  // Better a line close to an earlier one than leaving him on read. Brush-offs and empty promises still never go out.
+  if (msgs.length === 0 && !sending) {
+    const ok = rejected.filter((r) => /already said|already used|just used/.test(r.why) && !recentBot.some((b) => b.toLowerCase().trim() === r.text.toLowerCase().trim())).at(-1);
+    if (ok) msgs = [ok.text];
+  }
+  if (msgs.length === 0 && !sending) {
     // Still nothing NON-repetitive after retries. Do NOT send a repeat; revert the handled flag
     // so the fan isn't left on seen and the next cycle tries fresh again.
     console.log(`[loop] no fresh reply for ${userUuid} — reverting handled flag to retry`);
@@ -665,7 +703,7 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
   await db.updateFan(userUuid, { msgs_since_emoji: pol.counter });
   if (!settings.multi_message_enabled && msgs.length > 1) msgs = [msgs.join(' ')];
   msgs = msgs.filter((m) => m && m.trim());
-  if (msgs.length === 0) { done(); return; }
+  if (msgs.length === 0 && !sending) { done(); return; }
 
   for (const text of msgs) {
     const typeSec = randInt(settings.reply_min_seconds, settings.reply_max_seconds);
@@ -675,19 +713,18 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
     if (stop) { console.log(`[loop] abort ${userUuid} mid-reply (${stop})`); done(); return; }
     const sent = await fanvue.sendMessage(userUuid, { text: text.trim() });
     await db.logMessage(userUuid, 'bot', text.trim(), sent?.messageUuid);
+    unseenMedia.delete(userUuid);
   }
 
-  // Optional PPV step after the text reply. nextStep is the first UNDELIVERED step,
-  // so we only ever send content this fan hasn't gotten — never a repeat.
-  // Free steps go out readily once the AI wants to (a gift to build excitement);
-  // paid steps still require a genuinely warm fan (interest >= 6).
-  // Use the higher of this turn's read and the stored interest, so a genuinely warm fan isn't
-  // blocked just because the model under-rated interest on one adversarial/quiet turn.
-  const interest = Math.max(decision.interest_level || 0, fanRow?.interest_level || 0);
-  const ppvOk = decision.offer_next_ppv && nextStep &&
-    (nextStep.price_cents === 0 ? interest >= 3 : (interest >= 6 || decision.fan_requesting_content));
-  if (ppvOk) {
+  // The photo or video that goes with it. nextStep is the first UNDELIVERED step, so it is never a repeat. handleChat already
+  // decided that it goes out (mood, his interest, breaks), and the text above was written to lead into it.
+  if (nextStep) {
     if (await shouldAbort()) { done(); return; }
+    // First one of a new set: that set is now his current one.
+    if (nextStep.storyline_id && nextStep.storyline_id !== fanRow?.current_storyline_id) {
+      await db.updateFan(userUuid, { current_storyline_id: nextStep.storyline_id, current_step: 0, next_progression_allowed_at: null });
+      console.log(`[loop] ${userUuid} starts the next set`);
+    }
     const ppvSec = randInt(settings.reply_min_seconds, settings.reply_max_seconds);
     emitActivity(userUuid, 'typing', ppvSec);
     await sleep(ppvSec * 1000);

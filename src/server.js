@@ -7,6 +7,7 @@ import { trainVoice } from './brain.js';
 import { beginLogin, completeLogin, isConnected, disconnect } from './oauth.js';
 import { runSync, syncStatus, runVaultSync, vaultStatus } from './sync.js';
 import { analyzeVoice, applyTraining } from './analyze.js';
+import { asksForContent, offerBlock, problemWith, whatsInside } from './convo.js';
 import { decide } from './brain.js';
 import { applyEmojiPolicyStateful, splitIntoMessages } from './text.js';
 import { dynamicPrice } from './loop.js';
@@ -170,12 +171,19 @@ app.post('/api/test-chat', async (req, res) => {
       interests: '', summary: '', key_facts: key_facts || '', current_step: Number(current_step),
     };
     const fullHistory = [...history, { role: 'fan', content: message }];
-    const decision = await decide({
+    const asking = asksForContent(message);
+    const ppv_availability = offerBlock({ state: nextStep ? 'ready' : 'none', step: nextStep, inside: whatsInside(nextStep, await db.vaultNotes()), asking });
+    const ctx = {
       bot_name: settings.bot_name, persona: settings.persona, style_guide: settings.style_guide,
       facts: settings.facts, emoji_frequency: settings.emoji_frequency,
       thinking_mode: Boolean(thinking), availableProgressions,
-      fan: fakeFan, history: fullHistory, storyline, steps, nextStep,
-    });
+      fan: fakeFan, history: fullHistory, storyline, steps, nextStep, ppv_availability,
+    };
+    const decision = await decide(ctx);
+    // Same check as the live bot: no brush-offs, no offers with nothing attached.
+    const before = history.filter((m) => m.role === 'bot').map((m) => m.content).reverse(), sending = Boolean(nextStep && decision.offer_next_ppv);
+    const fix = (decision.messages || []).map((text) => ({ text, why: problemWith(text, { before, sending }) })).filter((f) => f.why);
+    if (fix.length) { const again = await decide({ ...ctx, fix, sending }).catch(() => null); if (again?.messages?.length) decision.messages = again.messages; }
     // Apply the SAME exact-pacing emoji policy the live bot uses.
     const pol = applyEmojiPolicyStateful(splitIntoMessages(decision.messages || []), settings.emoji_frequency, emoji_counter);
     decision.messages = pol.messages;
