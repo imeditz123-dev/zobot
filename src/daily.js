@@ -20,7 +20,7 @@ import { wavespeedRun } from './reels.js';
 import { run, FFMPEG } from './bin.js';
 import { notify } from './alerts.js';
 import { accountGuide, brainInfo, tracker } from './insta.js';
-import { planTwist, cleanTwist, cleanTexts, twistText, soundsUnderage, TWIST_FIELDS } from './twist.js';
+import { planTwist, cleanTwist, cleanTexts, twistText, TWIST_FIELDS } from './twist.js';
 import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js';
 import { addCreators, removeCreator, listCreators, suggest, explore, directLink, refFor } from './finder.js';
 
