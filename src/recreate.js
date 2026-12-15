@@ -25,7 +25,7 @@ import { join, extname } from 'node:path';
 import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
 import { config } from './config.js';
 import { db } from './db.js';
-import { wavespeedRun } from './reels.js';
+import { wavespeedRun, wavespeedCheck } from './reels.js';
 import { run, FFMPEG, getYtDlp, ytFfmpegArgs } from './bin.js';
 import { cleanFile } from './clean.js';
 import { noteGemini } from './alerts.js';
@@ -38,7 +38,9 @@ const VISION_MODEL = process.env.RECREATE_VISION_MODEL || 'gemini-2.5-flash';
 const BUCKET = 'ref-library';
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;         // temp videos are deleted after 6 h
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
-const PRICE_PER_SEC = { '480p': 0.075, '720p': 0.15, '1080p': 0.30 };
+const PRICE_PER_SEC = { '480p': 0.07, '720p': 0.14, '1080p': 0.28 };
+// Wan bills the seconds of the reference clip (1 to 15, rounded up) as well as the seconds of the new video.
+const wanCost = (resolution, inSec, outSec) => +(PRICE_PER_SEC[resolution] * (Math.min(15, Math.max(1, Math.ceil(inSec - 0.05))) + outSec)).toFixed(2);
 const WAN_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
 // Image mode: put your model into a reference photo with an image-edit model (prices per WaveSpeed docs, Oct 2026).
@@ -678,7 +680,7 @@ setInterval(async () => {
 export const _forTests = { makeJob, finishGen };
 // Shared with the TikTok Shop section (src/shop.js): same jobs, downloader, file serving and cleaner.
 export const core = { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe, getCookiesPath, downloadLink,
-  getEncoderArgs, processDownload, finishGen, WORK_ROOT, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, PRICE_PER_SEC };
+  getEncoderArgs, processDownload, finishGen, WORK_ROOT, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, wanCost, renderEdit };
 
 export function mountRecreate(app) {
   const r = express.Router();
@@ -848,13 +850,14 @@ export function mountRecreate(app) {
     };
     const gen = {
       id: randomBytes(6).toString('hex'), status: 'running', url: null, error: null, startedAt: Date.now(),
-      params: { resolution, aspect_ratio: aspect, duration, refs: refUrls.length, cost: +(PRICE_PER_SEC[resolution] * duration).toFixed(2),
+      params: { resolution, aspect_ratio: aspect, duration, refs: refUrls.length, cost: wanCost(resolution, clip.dur, duration),
         ...(b.outfitName ? { outfit: String(b.outfitName).slice(0, 60) } : {}) },
     };
     job.gens.unshift(gen);
     res.json({ genId: gen.id, params: gen.params });
     try {
       logLine(job, `Wan 3.0: ${resolution} ${aspect} ${duration}s, ${refUrls.length} ref image(s)…`);
+      gen.params.cost = (await wavespeedCheck(WAN_MODEL, input)) ?? gen.params.cost;
       const rawUrl = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
       logLine(job, 'video ready, removing metadata…');
       await finishGen(job, gen, req, rawUrl);

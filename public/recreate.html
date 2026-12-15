@@ -185,6 +185,7 @@
   <div class="chips" id="dAudChips"></div>
   <label>Quality</label>
   <div class="chips" id="dResChips"></div>
+  <div class="status" id="dBal"></div>
   <label><input type="checkbox" id="dNoText" checked /> Remove all text, stickers, emojis and watermarks from the original</label>
   <label><input type="checkbox" id="dReview" checked /> Let me read and change everything before it renders</label>
   <div class="status" id="dRefs"></div>
@@ -474,6 +475,43 @@
 </div>
 
 <!-- ============ PHOTO EDITOR SHEET ============ -->
+<!-- Daily: trim and crop one clip -->
+<div class="sheet hidden" id="tSheet" role="dialog" aria-label="Trim and crop">
+  <div class="sheetBox">
+    <div class="row"><b class="grow">✂️ Pick the part to use</b><button class="sec" id="tClose" aria-label="Close">✕</button></div>
+    <div class="chips" id="tAspect" style="margin-top:8px"></div>
+    <div class="stage" id="tStage">
+      <video id="tVid" playsinline preload="auto"></video>
+      <div class="dim"></div><div class="dim"></div><div class="dim"></div><div class="dim"></div>
+      <div class="crop hidden" id="tBox"><div class="h tl" data-h="tl"></div><div class="h tr" data-h="tr"></div><div class="h bl" data-h="bl"></div><div class="h br" data-h="br"></div></div>
+    </div>
+    <div id="tZoomRow" class="row hidden" style="margin-top:8px"><span class="tlabel" style="min-width:auto">Zoom</span><input type="range" id="tZoom" min="1" max="4" step="0.01" value="1" class="grow" aria-label="Zoom" /></div>
+    <div class="ctrls"><button class="sec" id="tPlay" aria-label="Play">▶</button><input type="range" id="tScrub" min="0" max="1" step="0.01" value="0" aria-label="Position" /><span class="tlabel" id="tNow">0.0s</span></div>
+    <div class="trimrow" style="margin-top:10px"><span class="tlabel" id="tS0">0.0s</span><input type="range" id="tStart" min="0" max="1" step="0.05" aria-label="Start" /><button class="sec" id="tSetS">Start here</button></div>
+    <div class="trimrow"><span class="tlabel" id="tE0">0.0s</span><input type="range" id="tEnd" min="0" max="1" step="0.05" aria-label="End" /><button class="sec" id="tSetE">End here</button></div>
+    <div class="status" id="tShape"></div>
+    <div class="status" id="tInfo"></div>
+    <button class="wide" id="tGo">Use this part (free)</button>
+    <div class="status" id="tStatus"></div>
+  </div>
+</div>
+<!-- Daily: add a photo to one video -->
+<div class="sheet hidden" id="pSheet" role="dialog" aria-label="Add a photo">
+  <div class="sheetBox">
+    <div class="row"><b class="grow">➕ Add a photo</b><button class="sec" id="pClose" aria-label="Close">✕</button></div>
+    <label>What is it for?</label>
+    <div class="chips" id="pRoles"></div>
+    <label for="pNote">What should the AI do with it? <small id="pNoteHint"></small></label>
+    <textarea id="pNote" rows="2" maxlength="200" placeholder="e.g. same jacket, but in red"></textarea>
+    <button class="sec wide" id="pUp">⬆️ Upload my own photo</button>
+    <input type="file" id="pFile" accept="image/*" class="hidden" />
+    <label>Or tap one from your library</label>
+    <div class="grid" id="pGrid"></div>
+    <div class="status" id="pStatus"></div>
+    <button class="wide" id="pGo">Add this photo (free)</button>
+  </div>
+</div>
+
 <div class="sheet hidden" id="sheet">
   <div class="sheetBox">
     <div class="sheetTop">
@@ -500,7 +538,9 @@ const store = { get:(k,d='')=>{ try { return localStorage.getItem(k) ?? d; } cat
 const qs = new URLSearchParams(location.search);
 const fmt = (s) => (Math.max(0, s || 0)).toFixed(1) + 's';
 const WAN_ASPECTS = ['9:16','1:1','16:9','4:3','3:4'];
-const PRICES = { '480p':0.075, '720p':0.15, '1080p':0.30 };
+const PRICES = { '480p':0.07, '720p':0.14, '1080p':0.28 };
+// Wan bills the seconds of the original clip and the seconds of the new video.
+const wanPrice = (r, inSec, outSec = Math.max(2, Math.min(15, Math.round(inSec)))) => PRICES[r] * (Math.min(15, Math.max(1, Math.ceil(inSec - 0.05))) + outSec);
 const TEMPLATES = [
   ['faceswap','Face swap'], ['fullswap','Full body swap'], ['recreate','Recreate scene'], ['custom','Custom'],
 ];
@@ -1174,8 +1214,8 @@ function updateDur() {
 }
 $('dur').oninput = () => { durTouched = true; updateDur(); };
 function updateCost() {
-  const d = Number($('dur').value), c = PRICES[res] * d;
-  $('cost').innerHTML = `Estimated cost: <b>$${c.toFixed(2)}</b> (${res}, ${d}s, ${selected.length} image ref${selected.length===1?'':'s'})`;
+  const d = Number($('dur').value), c = wanPrice(res, clipLen(), d);
+  $('cost').innerHTML = `Estimated cost: <b>$${c.toFixed(2)}</b> (${res}, ${d}s, the seconds of your clip are billed too, ${selected.length} image ref${selected.length===1?'':'s'})`;
 }
 
 $('genBtn').onclick = async () => {
@@ -1607,7 +1647,7 @@ let dRes = store.get('daily_res', '720p');
 const kfmt = (n) => n == null ? '?' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n);
 async function dLoad() {
   clearTimeout(dPollT);
-  try { D = await dApi('/today'); renderD(); }
+  try { D = await dApi('/today'); renderD(); tAuto(); }
   catch (e) { setStatus('dInfo', esc(e.message), 'err'); }
   if (D && (D.finding || D.drops.some((x) => x.status === 'running'))) dPollT = setTimeout(dLoad, 4000);
   if (!dCreators) dLoadCreators();
@@ -1653,24 +1693,167 @@ const dEdit = {};   // what was typed per video, so a refresh never loses it
 const twistVal = (x, k) => dEdit[x.id]?.[k] ?? (k === 'texts' ? (x.texts || []).join('\n\n') : x.twist?.[k]) ?? '';
 const dBody = (x) => ({ id: x.id, twist: Object.fromEntries(TWIST.map(([k]) => [k, twistVal(x, k)])), texts: twistVal(x, 'texts') });
 const dBusy = {};   // videos the AI is changing right now
-const refsHtml = (x) => `<div class="refs">${(x.refs || []).map((r, i) => `<div><img src="${esc(r.thumb)}" alt="${esc(r.name)}" loading="lazy"><b>Image ${i + 1}</b><br>${esc(r.use)}<br><span class="status">${esc(r.name)}</span></div>`).join('')}</div>`;
+const refsHtml = (x) => `<div class="refs">${(x.refs || []).map((r, i) => `<div><img src="${esc(r.thumb)}" alt="${esc(r.name)}" loading="lazy"><b>Image ${i + 1}</b>${r.id && x.status === 'review' ? ` <button class="ghost" data-photo-x="${r.id}" data-id="${x.id}" aria-label="Remove this photo">✕</button>` : ''}<br>${esc(r.use)}<br><span class="status">${esc(r.name)}</span></div>`).join('')}</div>`;
+const money2 = (n) => '$' + Number(n).toFixed(2);
+// What this clip costs next to what is left on WaveSpeed.
+const creditNote = (cost) => D.balance == null ? '' : D.balance < cost ? ` <span class="err">You have ${money2(D.balance)}, that is not enough.</span>` : ` You have ${money2(D.balance)}.`;
+
+// ---- trim and crop, in its own sheet so a refresh of the list never touches it ----
+let T = null;                       // { x: the video, mode, zoom, crop, s, e }
+const tSeen = new Set();            // videos that were being downloaded while this page was open
+function tAuto() {                  // opens by itself once the pasted link is downloaded
+  for (const x of D.drops) if (x.status === 'running') tSeen.add(x.id);
+  const x = D.drops.find((d) => d.status === 'trim' && tSeen.has(d.id));
+  if (x && !T && document.body.dataset.mode === 'daily' && $('pSheet').classList.contains('hidden') && !typingTwist()) { tSeen.delete(x.id); tOpen(x); }
+}
+function tOpen(x) {
+  const c = x.cut, L = x.src.dur;
+  T = { x, mode: c?.crop ? 'free' : 'orig', zoom: 1, crop: c?.crop ? { ...c.crop } : { x: 0, y: 0, w: 1, h: 1 }, s: c ? c.start : 0, e: c ? Math.min(c.end, L) : Math.min(15, L) };
+  const r = x.src.w / x.src.h;
+  Object.assign($('tStage').style, { aspectRatio: r, width: `min(100%, ${(46 * r).toFixed(1)}vh)` });
+  $('tVid').src = x.src.url;
+  for (const id of ['tScrub', 'tStart', 'tEnd']) $(id).max = L;
+  $('tZoom').value = 1; setStatus('tStatus', ''); $('tGo').disabled = false;
+  $('tSheet').classList.remove('hidden');
+  tTrim(); tMode(T.mode, true);
+}
+function tClose() { $('tVid').pause(); $('tVid').removeAttribute('src'); $('tVid').load(); $('tSheet').classList.add('hidden'); T = null; }
+function tMode(m, keep) {
+  T.mode = m;
+  $('tAspect').innerHTML = [['orig', 'Full frame'], ['9:16', '9:16 phone'], ['free', 'Freeform']].map(([v, l]) => `<button class="chip${v === m ? ' on' : ''}" data-m="${v}">${l}</button>`).join('');
+  $('tAspect').querySelectorAll('.chip').forEach((b) => b.onclick = () => tMode(b.dataset.m));
+  if (!keep) {
+    T.zoom = 1; $('tZoom').value = 1;
+    T.crop = m === 'free' ? { x: .1, y: .1, w: .8, h: .8 } : { x: 0, y: 0, w: 1, h: 1 };
+    if (m === '9:16') tFit();
+  }
+  $('tBox').classList.toggle('hidden', m === 'orig'); $('tZoomRow').classList.toggle('hidden', m !== '9:16');
+  $('tBox').querySelectorAll('.h').forEach((h) => h.classList.toggle('hidden', m !== 'free'));
+  tDraw();
+}
+function tFit() {                   // biggest 9:16 box at this zoom, around the same middle
+  const c = T.crop, cx = c.x + c.w / 2, cy = c.y + c.h / 2, r = 9 / 16 * T.x.src.h / T.x.src.w;
+  const w = (r <= 1 ? r : 1) / T.zoom, h = (r <= 1 ? 1 : 1 / r) / T.zoom;
+  T.crop = { w, h, x: cx - w / 2, y: cy - h / 2 };
+}
+function tDraw() {
+  const c = T.crop, p = (v) => Math.max(0, v) * 100 + '%';
+  c.w = Math.min(1, Math.max(.05, c.w)); c.h = Math.min(1, Math.max(.05, c.h));
+  c.x = Math.min(1 - c.w, Math.max(0, c.x)); c.y = Math.min(1 - c.h, Math.max(0, c.y));
+  Object.assign($('tBox').style, { left: p(c.x), top: p(c.y), width: p(c.w), height: p(c.h) });
+  const panels = [[0, 0, 1, c.y], [0, c.y + c.h, 1, 1 - c.y - c.h], [0, c.y, c.x, c.h], [c.x + c.w, c.y, 1 - c.x - c.w, c.h]];
+  $('tShape').textContent = T.mode === 'free' && Math.abs(c.w * T.x.src.w / (c.h * T.x.src.h) - 9 / 16) > .06 ? 'The new video is always 9:16 phone size, so with this shape the AI has to fill in or cut the edges. Pick "9:16 phone" to keep control.' : '';
+  $('tStage').querySelectorAll('.dim').forEach((d, i) => { const [l, t, w, h] = panels[i]; Object.assign(d.style, { left: p(l), top: p(t), width: p(w), height: p(h) }); });
+}
+function tTrim(changed) {
+  const L = T.x.src.dur;
+  if (changed) { T.s = Number($('tStart').value); T.e = Number($('tEnd').value); }
+  if (T.e - T.s < 1) { if (changed === 'end') T.s = Math.max(0, T.e - 1); else { T.s = Math.min(T.s, Math.max(0, L - 1)); T.e = Math.min(L, T.s + 1); } }
+  if (T.e < 1) T.e = Math.min(1, L);
+  if (T.e - T.s > 15) { if (changed === 'end') T.s = T.e - 15; else T.e = T.s + 15; }
+  $('tStart').value = T.s; $('tEnd').value = T.e; $('tS0').textContent = fmt(T.s); $('tE0').textContent = fmt(T.e);
+  const len = T.e - T.s, r = T.x.resolution, cost = wanPrice(r, len);
+  let fits = 15; while (fits > 1 && D.balance != null && wanPrice(r, fits) > D.balance) fits--;
+  setStatus('tInfo', `<b>${fmt(len)}</b> of ${fmt(L)}, 15 s at most. The render will cost about <b>${money2(cost)}</b> in ${r}.${creditNote(cost)}${D.balance != null && D.balance < cost ? (wanPrice(r, fits) <= D.balance ? ` Up to ${fits} s fits.` : '') + ' You can also pick a lower quality in the next step.' : ''}`);
+}
+$('tStart').oninput = () => { tTrim('start'); $('tVid').currentTime = T.s; };
+$('tEnd').oninput = () => { tTrim('end'); $('tVid').currentTime = Math.max(T.s, T.e - .2); };
+$('tSetS').onclick = () => { $('tStart').value = $('tVid').currentTime; tTrim('start'); };
+$('tSetE').onclick = () => { $('tEnd').value = $('tVid').currentTime; tTrim('end'); };
+$('tZoom').oninput = () => { T.zoom = Number($('tZoom').value); tFit(); tDraw(); };
+$('tScrub').oninput = () => { $('tVid').currentTime = Number($('tScrub').value); };
+$('tPlay').onclick = () => { const v = $('tVid'); if (!v.paused) return v.pause(); if (v.currentTime < T.s || v.currentTime >= T.e - .05) v.currentTime = T.s; v.play().catch(() => {}); };
+$('tVid').onplay = () => { $('tPlay').textContent = '❚❚'; }; $('tVid').onpause = () => { $('tPlay').textContent = '▶'; };
+$('tVid').ontimeupdate = () => { const v = $('tVid'); if (!T) return; if (!v.paused && v.currentTime >= T.e) v.currentTime = T.s; $('tScrub').value = v.currentTime; $('tNow').textContent = fmt(v.currentTime); };
+let tDrag = null;
+$('tStage').onpointerdown = (e) => {
+  if (!T || T.mode === 'orig') return;
+  const b = $('tStage').getBoundingClientRect(); $('tStage').setPointerCapture(e.pointerId);
+  tDrag = { id: e.pointerId, h: e.target.dataset.h || '', x: e.clientX, y: e.clientY, c: { ...T.crop }, w: b.width, t: b.height };
+};
+$('tStage').onpointermove = (e) => {
+  if (!T || tDrag?.id !== e.pointerId) return;
+  const dx = (e.clientX - tDrag.x) / tDrag.w, dy = (e.clientY - tDrag.y) / tDrag.t, c = tDrag.c, h = tDrag.h;
+  let { x, y, w, h: t } = c;
+  if (!h) { x += dx; y += dy; }
+  else {                            // stay inside the picture, so the other side never moves
+    if (h.includes('l')) { x = Math.max(0, c.x + dx); w = c.x + c.w - x; } else w = Math.min(1 - c.x, c.w + dx);
+    if (h.includes('t')) { y = Math.max(0, c.y + dy); t = c.y + c.h - y; } else t = Math.min(1 - c.y, c.h + dy);
+    if (w < .1 || t < .1) return;
+  }
+  T.crop = { x, y, w, h: t }; tDraw();
+};
+$('tStage').onpointerup = $('tStage').onpointercancel = () => { tDrag = null; };
+$('tClose').onclick = tClose;
+$('tGo').onclick = async () => {
+  $('tGo').disabled = true; setStatus('tStatus', '<span class="spin"></span>Sending…');
+  try {
+    const now = await dApi('/trim', { id: T.x.id, start: T.s, end: T.e, crop: T.mode === 'orig' ? null : T.crop });
+    delete dEdit[now.id]; tClose(); dTake(now); dLoad();
+  } catch (e) { setStatus('tStatus', esc(e.message), 'err'); $('tGo').disabled = false; }
+};
+
+// ---- extra photos ----
+const P_ROLES = [['top', 'Her top'], ['bottoms', 'Her bottoms'], ['shoes', 'Her shoes'], ['other', 'Other person\'s outfit'], ['more', 'Something else']];
+let P = null;                       // { id: the video, role, file | data }
+function pOpen(x) {
+  P = { id: x.id, hasGuy: x.hasGuy, role: 'top', file: '', data: '' };
+  $('pNote').value = ''; setStatus('pStatus', ''); $('pGo').disabled = false;
+  $('pSheet').classList.remove('hidden'); pDraw();
+  if (!library.length) loadLibrary().then(() => P && pDraw());
+}
+function pClose() { P = null; $('pSheet').classList.add('hidden'); }
+function pDraw() {
+  $('pRoles').innerHTML = P_ROLES.filter(([k]) => k !== 'other' || P.hasGuy).map(([k, l]) => `<button class="chip${k === P.role ? ' on' : ''}" data-k="${k}">${l}</button>`).join('');
+  $('pRoles').querySelectorAll('.chip').forEach((b) => b.onclick = () => { P.role = b.dataset.k; pDraw(); });
+  $('pNoteHint').textContent = P.role === 'more' ? '(needed: hair, jewelry, colors already in the video)' : '(optional)';
+  $('pGrid').innerHTML = (P.data ? `<div class="tile sel"><img src="${P.data}" alt="your upload"><div class="role">your upload</div></div>` : '')
+    + library.map((i) => `<div class="tile${P.file === i.file ? ' sel' : ''}" data-f="${esc(i.file)}"><img src="${esc(i.thumb)}" alt="${esc(i.name)}" loading="lazy"><div class="role">${esc(i.name)}</div></div>`).join('');
+  $('pGrid').querySelectorAll('[data-f]').forEach((t) => t.onclick = () => { P.file = t.dataset.f; P.data = ''; pDraw(); });
+}
+$('pClose').onclick = pClose;
+$('pUp').onclick = () => $('pFile').click();
+$('pFile').onchange = async () => {
+  const f = $('pFile').files[0]; $('pFile').value = ''; if (!f || !P) return;
+  try { P.data = resizeTo(await loadImg(f), 1280, .88); P.file = ''; pDraw(); setStatus('pStatus', ''); } catch (e) { setStatus('pStatus', esc(e.message), 'err'); }
+};
+$('pGo').onclick = async () => {
+  if (!P.file && !P.data) return setStatus('pStatus', 'Tap a photo or upload one first.', 'warn');
+  const mine = P; $('pGo').disabled = true; setStatus('pStatus', '<span class="spin"></span>The AI is looking at your photo…');
+  try {
+    const now = await dApi('/photo', { id: P.id, role: P.role, note: $('pNote').value.trim(), file: P.file, data: P.data });
+    if (P === mine) pClose(); dTake(now);
+  } catch (e) { setStatus('pStatus', esc(e.message), 'err'); }
+  $('pGo').disabled = false;
+};
 // Swap in the new state of one video and draw it again.
 function dTake(x) { const i = D.drops.findIndex((d) => d.id === x.id); if (i >= 0) D.drops[i] = x; dSig = ''; renderD(); }
 function twistHtml(x) {
-  return `${x.twistWhy ? `<div class="why">${esc(x.twistWhy)}</div>` : ''}<div class="status">${x.brain ? `🧠 Based on ${x.brain} of your own reels` : '🧠 Not based on your reels yet, they are not analyzed'}</div>
+  return `${x.notice ? `<div class="status err">❌ ${esc(x.notice)}</div>` : ''}${x.twistWhy ? `<div class="why">${esc(x.twistWhy)}</div>` : ''}<div class="status">${x.brain ? `🧠 Based on ${x.brain} of your own reels` : '🧠 Not based on your reels yet, they are not analyzed'}</div>
     <h4>Tell the AI what to change</h4>
     ${(x.asks || []).length ? `<div class="why">You: ${esc(x.asks.at(-1))}</div>` : ''}${x.reply ? `<div class="status ok">${esc(x.reply)}</div>` : ''}
     <textarea rows="2" maxlength="500" data-tw="ask" data-id="${x.id}" aria-label="Tell the AI what to change" placeholder="e.g. the main person is the one on the left, or: swap the guy for a girl">${esc(dEdit[x.id]?.ask || '')}</textarea>
     <div class="links"><button data-fix="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>${dBusy[x.id] ? '<span class="spin"></span>Changing the plan, about 20 seconds…' : '✨ Fix the plan (free)'}</button></div>
+    <h4>The clip it will copy</h4>
+    <details><summary>Watch it, ${fmt(x.clip.dur)}</summary><video class="result" src="${x.clip.url}" playsinline controls loop preload="none"></video></details>
+    <div class="links"><button data-trim="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>✂️ Trim or crop</button></div><div class="status">After a new trim the AI makes a new plan for that part, free.</div>
     <h4>Photos it will use</h4>${refsHtml(x)}
+    <div class="links"><button data-photo="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>➕ Add a photo</button></div>
     <h4>Changes in the render</h4><div class="status">Only people and clothes. Empty a box to leave that part alone.</div>${TWIST.filter(([k]) => x.hasGuy || (k !== 'guy' && k !== 'other')).map(([k, label]) => `<label>${label}<textarea rows="3" maxlength="260" data-tw="${k}" data-id="${x.id}">${esc(twistVal(x, k))}</textarea></label>`).join('')}
     <h4>Texts to split test</h4><div class="status">One copy per line, added after the render. You also always get one copy without any text.</div>
     <textarea rows="15" data-tw="texts" data-id="${x.id}" aria-label="Texts to split test, one per line">${esc(twistVal(x, 'texts'))}</textarea>
     <h4>Final prompt for Wan 3.0</h4><div class="status">Updates when you change something above.</div><div class="prompt">${esc(x.prompt)}</div>
-    <div class="links"><button data-render="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>🎬 Render, about $${Number(x.estimate).toFixed(2)}</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`;
+    <h4>Quality</h4><div class="chips">${Object.keys(PRICES).map((r) => `<button class="chip${r === x.resolution ? ' on' : ''}" data-q="${r}" data-id="${x.id}">${r} · ${money2(wanPrice(r, x.clip.dur))}</button>`).join('')}</div>
+    <div class="status">Wan bills the seconds of the original clip and of the new video.${creditNote(x.estimate)}</div>
+    <div class="links"><button data-render="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>🎬 Render, about ${money2(x.estimate)}</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`;
 }
 const typingTwist = () => Boolean(document.activeElement?.dataset.tw);
 function wireTwists() {
+  const on = (key, fn) => $('dDrops').querySelectorAll(`[data-${key}]`).forEach((b) => b.onclick = () => fn(b, D.drops.find((d) => d.id === (b.dataset.id || b.dataset[key]))));
+  on('trim', (b, x) => tOpen(x));
+  on('photo', (b, x) => pOpen(x));
+  on('photo-x', async (b, x) => { try { dTake(await dApi('/photo/remove', { id: x.id, photo: b.dataset.photoX })); } catch (e) { alert(e.message); } });
+  on('q', async (b, x) => { try { dTake(await dApi('/edit', { ...dBody(x), resolution: b.dataset.q })); } catch (e) { alert(e.message); } });
   $('dDrops').querySelectorAll('[data-tw]').forEach((t) => {
     t.oninput = () => { (dEdit[t.dataset.id] ||= {})[t.dataset.tw] = t.value; };
     t.onblur = () => setTimeout(() => { if (!typingTwist()) renderD(); }, 300);
@@ -1747,7 +1930,7 @@ function renderD() {
   setStatus('dBrain', B.running ? `🧠 Still analyzing your reels, ${B.toWatch} to go. Better results when it is done.`
     : B.reels && B.full ? `🧠 Using what it learned from ${B.reels} of your reels.`
     : `🧠 ${B.reels ? 'It has not learned your outfits and characters yet' : 'It has not learned from your reels yet'}. Open the <a href="/insta.html">Reel tracker</a> and tap Analyze all reels first.`);
-  const sig = JSON.stringify([D.picks, dAud, dRes, D.drops.map((x) => [x.id, x.status, x.step, x.prompt, x.texts, x.items.map((i) => i.status)])]);
+  const sig = JSON.stringify([D.balance, D.picks, dAud, dRes, D.drops.map((x) => [x.id, x.status, x.step, x.prompt, x.texts, x.resolution, x.notice, x.clip?.url, x.refs.map((r) => r.use), x.items.map((i) => i.status)])]);
   if (sig === dSig || typingTwist()) return; dSig = sig;
   const all = [...new Set([...dAud, ...(D.audiences || [])])];
   $('dAudChips').innerHTML = all.map((a) => `<button class="chip${dAud.includes(a) ? ' on' : ''}" data-a="${esc(a)}">${esc(a)}</button>`).join('');
@@ -1755,7 +1938,8 @@ function renderD() {
     const a = b.dataset.a; if (dAud.includes(a)) dAud = dAud.filter((x) => x !== a); else if (dAud.length < 6) dAud.push(a);
     store.set('daily_aud', JSON.stringify(dAud)); renderD();
   });
-  $('dResChips').innerHTML = ['480p','720p','1080p'].map((r) => `<button class="chip${r === dRes ? ' on' : ''}" data-r="${r}">${r} · ~$${(PRICES[r] * 15).toFixed(2)} max</button>`).join('');
+  $('dResChips').innerHTML = ['480p','720p','1080p'].map((r) => `<button class="chip${r === dRes ? ' on' : ''}" data-r="${r}">${r} · up to ${money2(wanPrice(r, 15))}</button>`).join('');
+  $('dBal').innerHTML = `The price is for a 15 s clip, shorter clips cost less.${D.balance == null ? '' : ` WaveSpeed credits left: <b>${money2(D.balance)}</b>`}`;
   $('dResChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { dRes = b.dataset.r; store.set('daily_res', dRes); renderD(); });
   setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, guy's build <b>${esc(D.pins.guy)}</b> (only when a guy is in the video). You see the photos, the prompt and every text before you pay. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
   $('dPicks').innerHTML = D.picks.map(pickHtml).join('');
@@ -1763,13 +1947,14 @@ function renderD() {
   if (dHist.length) renderChat();
   $('dDrops').innerHTML = D.drops.length ? D.drops.map((x) => {
     const n = x.items.length, done = x.items.filter((i) => i.status === 'done').length;
-    return `<div class="vitem"><div class="meta">${new Date(x.startedAt).toLocaleTimeString()}${x.outfit ? ' · outfit: ' + esc(x.outfit) : ''}${x.cost ? ' · $' + x.cost : ''}${x.hasGuy ? ' · 2 people' : ''}</div>
+    return `<div class="vitem"><div class="meta">${new Date(x.startedAt).toLocaleTimeString()}${x.outfit ? ' · outfit: ' + esc(x.outfit) : ''}${x.cost ? ' · ' + money2(x.cost) : ''}${x.hasGuy ? ' · 2 people' : ''}</div>
       ${x.summary ? `<div class="why">${esc(x.summary)}</div>` : ''}
       ${x.status === 'error' ? `<div class="status err">❌ ${esc(x.error)}</div>`
         : x.status === 'done' ? `<div class="status ok">✅ Ready: ${done} copies</div>`
+        : x.status === 'trim' ? `<div class="status">Downloaded. Pick the part you want, then the AI plans it.</div><div class="links"><button data-trim="${x.id}">✂️ Trim and crop</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`
         : x.status === 'review' ? twistHtml(x)
         : `<div class="status"><span class="spin"></span>${esc(x.step)}${n ? ` (${done} of ${n} copies)` : ''}…</div>`}
-      ${x.status !== 'review' && x.twist && TWIST.some(([k]) => x.twist[k]) ? `<details><summary>What was changed</summary>${TWIST.filter(([k]) => x.twist[k]).map(([k, l]) => `<div class="why"><b>${l}:</b> ${esc(x.twist[k])}</div>`).join('')}${refsHtml(x)}<div class="prompt">${esc(x.prompt)}</div></details>` : ''}
+      ${x.status !== 'review' && x.status !== 'trim' && x.twist && TWIST.some(([k]) => x.twist[k]) ? `<details><summary>What was changed</summary>${TWIST.filter(([k]) => x.twist[k]).map(([k, l]) => `<div class="why"><b>${l}:</b> ${esc(x.twist[k])}</div>`).join('')}${refsHtml(x)}<div class="prompt">${esc(x.prompt)}</div></details>` : ''}
       ${x.video ? `<video class="result" src="${x.video}" playsinline controls loop preload="metadata"></video>` : ''}
       <div class="links">
         ${x.igZip ? `<a href="${saveLink(x.igZip)}">📁 Instagram folder</a>` : ''}
@@ -1782,7 +1967,7 @@ function renderD() {
 async function dMake(body) {
   const removeText = $('dNoText').checked, review = $('dReview').checked;
   const auds = dAud.length ? dAud : D.audiences.slice(0, 4);
-  if (!review && !confirm(`Make this video?\n\nWan 3.0 ${dRes}, up to about $${(PRICES[dRes] * 15).toFixed(2)} (15 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen one copy without text and 5 or more with different texts, for Instagram + TikTok (free).`)) return;
+  if (!review && !confirm(`Make this video?\n\nWan 3.0 ${dRes}, up to about ${money2(wanPrice(dRes, 15))} (15 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen one copy without text and 5 or more with different texts, for Instagram + TikTok (free).`)) return;
   try { await dApi('/make', { ...body, audiences: auds, resolution: dRes, removeText, review }); dLoad(); $('d3').scrollIntoView({ behavior: 'smooth' }); }
   catch (e) { alert(e.message); }
 }

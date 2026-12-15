@@ -16,20 +16,23 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { db } from './db.js';
 import { core } from './recreate.js';
-import { wavespeedRun } from './reels.js';
+import { wavespeedRun, wavespeedCheck, wavespeedBalance } from './reels.js';
 import { run, FFMPEG } from './bin.js';
 import { notify } from './alerts.js';
 import { accountGuide, brainInfo, tracker } from './insta.js';
-import { planTwist, cleanTwist, cleanTexts, twistText, TWIST_FIELDS } from './twist.js';
+import { planTwist, cleanTwist, cleanTexts, twistText, soundsUnderage, checkPhoto, TWIST_FIELDS } from './twist.js';
 import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js';
 import { addCreators, removeCreator, listCreators, suggest, explore, directLink, refFor } from './finder.js';
 
 const { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, probe, getEncoderArgs, processDownload,
-  finishGen, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, PRICE_PER_SEC, WORK_ROOT } = core;
+  finishGen, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, wanCost, renderEdit, readRef, WORK_ROOT } = core;
 
 const TZ = process.env.DAILY_TZ || 'America/Chicago';
 const PUSH_AT = process.env.DAILY_PUSH_AT || '12:00';
 const MIN_TEXTS = 5;          // different on-screen texts per video, to split test (plus one copy without text)
+const RESOLUTIONS = ['480p', '720p', '1080p'];
+// Extra photos she adds to a video: what they can be for, and how many (Wan gets our 4 plus these).
+const PHOTO_ROLES = { top: 'her top', bottoms: 'her bottoms', shoes: 'her shoes', other: "the other person's outfit", more: 'something else' }, MAX_EXTRAS = 5;
 const MAX_PICKS = 10, MAX_MAKES = 3, DAILY_PICKS = 3;
 const FIND_AT = addMinutes(PUSH_AT, -30);
 const LOCAL_FILE = process.env.DAILY_STATE_FILE || '';      // tests only: keep state on disk
@@ -153,24 +156,32 @@ function renderInput(d) {
   const R = d.refs, guyRef = d.twist.guy && !isWoman(d.twist.guy) ? R.guy : null;
   const refs = [[R.face, 'Her face and hair'], [R.upper, R.upperIsDaily ? "Her top (today's outfit) and chest" : 'Her top and chest'],
     [R.lower, R.lowerIsDaily && !d.twist.lower ? "Her bottoms (today's outfit) and shape" : 'Her lower body shape only'], [guyRef, "The guy's pants only"]].filter(([r]) => r).map(([r, use]) => ({ ...r, use }));
-  return { refs, prompt: dailyPrompt({ upperIsDaily: R.upperIsDaily, lowerIsDaily: R.lowerIsDaily, twist: d.twist, hasLower: Boolean(R.lower), hasGuyRef: Boolean(guyRef), removeText: d.removeText }) };
+  const extras = (d.extras || []).map((e, i) => ({ ...e, n: refs.length + i + 1 }));
+  refs.push(...extras.map((e) => ({ ...e, use: [e.role !== 'more' && PHOTO_ROLES[e.role], e.note].filter(Boolean).join(': ') })));
+  return { refs, prompt: dailyPrompt({ extras, upperIsDaily: R.upperIsDaily, lowerIsDaily: R.lowerIsDaily, twist: d.twist, hasLower: Boolean(R.lower), hasGuyRef: Boolean(guyRef), removeText: d.removeText }) };
 }
 
 // ---------------------------------------------------------------- the Wan prompt
 // Same sentence as CLEAN_LINE in public/recreate.html.
 const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish. Add no new text, captions or emojis.';
-export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuyRef, removeText }) {
-  const s = [];
+export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuyRef, removeText, extras = [] }) {
+  const s = [], photo = (role) => extras.find((e) => e.role === role)?.n;
   s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.`);
-  s.push('She wears the exact top from Image 2, with the same fit, the same amount of cleavage and the same tan skin as in Image 2. Give her the exact breast size of the woman in Image 2.');
-  if (twist.lower) s.push(`She wears ${twist.lower}.`);
-  if (hasLower) s.push(lowerIsDaily && !twist.lower
+  if (photo('top')) s.push(`She wears the exact top from Image ${photo('top')}. Use Image 2 only for her chest size and skin tone.`);
+  else s.push('She wears the exact top from Image 2, with the same fit, the same amount of cleavage and the same tan skin as in Image 2. Give her the exact breast size of the woman in Image 2.');
+  if (photo('bottoms')) s.push(`She wears the exact bottoms from Image ${photo('bottoms')}.`);
+  else if (twist.lower) s.push(`She wears ${twist.lower}.`);
+  if (photo('shoes')) s.push(`She wears the exact shoes from Image ${photo('shoes')}.`);
+  if (hasLower) s.push(lowerIsDaily && !twist.lower && !photo('bottoms')
     ? 'She wears the exact bottoms from Image 3, and has the exact wide hips, thighs and butt of the woman in Image 3.'
     : 'Give her the exact wide hips, thighs and butt size of the woman in Image 3. Use Image 3 only for her lower body shape.');
   if (twist.guy) s.push(hasGuyRef
     ? `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy}. He has the noticeable bulge in his pants from Image ${hasLower ? 4 : 3}. Use Image ${hasLower ? 4 : 3} only for his pants. His body build, hair and clothes are as described here.`
     : `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy}.`);
+  if (photo('other')) s.push(`The new outfit for ${twist.other || 'the other person'} is the exact outfit from Image ${photo('other')}, instead of any other clothes described.`);
   if (twist.swap) s.push(`${twist.swap}.`);
+  for (const e of extras) if (e.line) s.push(e.line.replaceAll('IMAGE_N', `Image ${e.n}`).replace(/([^.!])$/, '$1.'));
+  if (extras.length) s.push(`From ${extras.map((e) => `Image ${e.n}`).join(' and ')} use only what is described here, never the person in the photo.`);
   s.push(`Everyone does exactly the same movements, gestures, timing and facial expressions as in Video 1, with the same ${twist.swap ? 'camera angle, camera movement and lighting. Everything else in the scene stays as in Video 1' : 'background, camera angle, camera movement and lighting'}.`);
   if (removeText) s.push(REMOVE_TEXT);
   s.push('Realistic, natural skin texture, looks like a real phone video.');
@@ -182,7 +193,9 @@ function dropState(d) {
   const inp = d.refs && d.twist ? renderInput(d) : null;
   return { id: d.id, pickId: d.pickId, url: d.url, status: d.status, step: d.step, error: d.error, startedAt: d.startedAt,
     summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, twistWhy: d.twistWhy, brain: d.brain, texts: d.texts || [], reply: d.reply || '', asks: d.asks || [],
-    refs: (d.usedRefs || inp?.refs || []).map((r) => ({ name: r.name, use: r.use, thumb: r.thumb })), prompt: d.prompt || inp?.prompt || '', estimate: d.estimate, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
+    refs: (d.usedRefs || inp?.refs || []).map((r) => ({ id: r.n ? r.id : '', name: r.name, use: r.use, thumb: r.thumb })), prompt: d.prompt || inp?.prompt || '',
+    estimate: d.clip ? wanCost(d.resolution, d.clip.dur, d.duration) : null, resolution: d.resolution, notice: d.notice || '', cut: d.cut || null,
+    src: d.job?.src ? { url: `/rf/${d.job.src.token}`, w: d.job.src.w, h: d.job.src.h, dur: d.job.src.dur } : null, clip: d.clip ? { url: `/rf/${d.clip.token}`, dur: d.clip.dur } : null, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
     items: (d.job?.variants?.items || []).map(({ look, ...it }) => it) };
 }
 
@@ -201,8 +214,10 @@ function setPlan(d, p) {
 function applyEdits(d, b) {
   if (b?.twist) {
     const t = cleanTwist({ ...d.twist, ...Object.fromEntries(TWIST_FIELDS.filter((k) => b.twist[k] != null).map((k) => [k, b.twist[k]])) });
+    if (soundsUnderage(t)) throw new Error('Everyone in the video has to be an adult. Change that description first.');
     d.twist = t;
   }
+  if (RESOLUTIONS.includes(b?.resolution)) d.resolution = b.resolution;
   if (b?.texts != null) d.texts = cleanTexts(b.texts);
 }
 
@@ -213,10 +228,19 @@ async function prepareDrop(d, req) {
     step('downloading');
     await processDownload(job, d.url, d.ref ? { direct: () => directLink(d.ref) } : {});
     if (job.status !== 'ready') throw new Error(job.error || 'download failed');
+    if (d.trimFirst) { d.status = 'trim'; step('pick the part you want'); job.variants.busy = false; return; }
+  } catch (e) { return failDrop(d, e); }
+  await planDrop(d, req);
+}
 
-    step('trimming to 15 s');
+// Still free: cut the clip, check it and plan the twist. d.cut = { start, end, crop } when she picked the part herself.
+async function planDrop(d, req) {
+  const job = d.job, step = stepper(d);
+  try {
+    step(d.cut ? 'cutting your clip' : 'trimming to 15 s');
     let clip = job.src;
-    if (clip.dur > 15.2) {
+    if (d.cut) clip = await renderEdit(job, d.cut);
+    else if (clip.dur > 15.2) {
       const out = join(job.dir, 'clip15.mp4');
       await run(FFMPEG, ['-y', '-i', clip.path, '-t', '15', ...(await getEncoderArgs()), '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out], { timeoutMs: 300000 });
       clip = { path: out, token: registerFile(out, job.id), ...(await probe(out)) };
@@ -225,14 +249,15 @@ async function prepareDrop(d, req) {
     step('watching the video and picking what to change');
     const guide = await accountGuide();
     d.brain = guide ? brainInfo().reels : 0;
-    const chk = await planTwist(clip, job.dir, { idea: [d.idea, d.hook && `Text idea: ${d.hook}`].filter(Boolean).join('. '), audiences: d.audiences, count: Math.max(MIN_TEXTS, d.audiences.length), recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
+    const chk = await planTwist(clip, job.dir, { source: clip === job.src ? null : job.src,   // the age check also sees what was cut off
+      idea: [d.idea, d.hook && `Text idea: ${d.hook}`, ...(d.asks || [])].filter(Boolean).join('. '), audiences: d.audiences, count: Math.max(MIN_TEXTS, d.audiences.length), recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
     setPlan(d, chk);
     if (chk.unsafe) throw new Error(`skipped: ${chk.unsafeReason || 'may show minors or a school setting'}`);
     step('choosing your reference photos');
-    await lockRefs(d);
+    if (!d.refs) await lockRefs(d);
+    if (!d.hasGuy) d.extras = d.extras.filter((e) => e.role !== 'other');   // the new part of the clip has only her in it
     d.clip = clip;
     d.duration = Math.max(2, Math.min(15, Math.round(clip.dur)));
-    d.estimate = +(PRICE_PER_SEC[d.resolution] * d.duration).toFixed(2);
     if (d.review) {
       d.status = 'review'; step('waiting for your OK');
       job.variants.busy = false;             // waits as long as the video is kept (6 h)
@@ -246,20 +271,25 @@ async function prepareDrop(d, req) {
 // Part 2, paid: render it with the twist, then make the copies and folders.
 async function renderDrop(d, req) {
   const job = d.job, step = stepper(d), clip = d.clip;
+  let rendered = false;
+  d.notice = '';
   try {
     const { refs, prompt } = renderInput(d);
     d.usedRefs = refs;
     const duration = d.duration;
-    d.cost = d.estimate;
     d.prompt = prompt;
     const said = twistText(d.twist);
-    if (said) { S.twists = [...S.twists, said].slice(-40); saveState(); }
-
-    step(`rendering on Wan 3.0 (${duration}s, about $${d.cost})`);
-    const rawUrl = await wavespeedRun(WAN_MODEL, {
-      prompt, reference_videos: [fileUrl(req, clip.token)], reference_images: await localRefUrls(req, refs.map((r) => r.url)),
+    const input = {
+      prompt, reference_videos: [fileUrl(req, clip.token)], reference_images: await localRefUrls(req, refs.map((r) => (r.token ? fileUrl(req, r.token) : r.url))),
       resolution: d.resolution, aspect_ratio: '9:16', duration, generate_audio: true, enable_prompt_expansion: false,
-    }, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
+    };
+    step('checking the price and your WaveSpeed credits');
+    d.cost = (await wavespeedCheck(WAN_MODEL, input)) ?? wanCost(d.resolution, clip.dur, duration);
+
+    step(`rendering on Wan 3.0 (${duration}s, $${d.cost.toFixed(2)})`);
+    const rawUrl = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
+    rendered = true;
+    if (said) { S.twists = [...S.twists, said].slice(-40); saveState(); }
     const gen = { id: randomBytes(6).toString('hex'), status: 'running', url: null, startedAt: Date.now(),
       params: { resolution: d.resolution, aspect_ratio: '9:16', duration, cost: d.cost, outfit: d.outfit, daily: true } };
     job.gens.unshift(gen);
@@ -293,7 +323,14 @@ async function renderDrop(d, req) {
     d.ttZip = await pack('tt', 'TikTok');
     d.status = 'done'; step('done');
     notify('✅ Drop ready', `${d.summary || 'Your video'}: Instagram + TikTok folders are ready.`, { priority: 'default', tags: 'white_check_mark', click: publicLink() });
-  } catch (e) { failDrop(d, e); } finally {
+  } catch (e) {
+    if (rendered || /timed out/.test(e.message)) failDrop(d, e);
+    else {                                               // no video was made: keep the plan, so she can change something and try again
+      d.status = 'review'; d.notice = e.message.slice(0, 400); d.usedRefs = null; d.prompt = ''; d.cost = null;
+      step('waiting for your OK');
+      notify('⚠️ The render did not start', d.notice, { priority: 'default', tags: 'warning', click: publicLink() });
+    }
+  } finally {
     if (job.variants) job.variants.busy = false;
   }
 }
@@ -311,19 +348,21 @@ function cleanPick(p) {
     hasGuy: p.hasGuy == null ? null : Boolean(p.hasGuy), source: String(p.source || 'manual').slice(0, 20), addedAt: Date.now(),
   };
 }
-function publicPicks() { return { date: S.date, pushAt: PUSH_AT, findAt: FIND_AT, tz: TZ, finding: Boolean(finding), findNote: S.findNote, brain: brainInfo(), picks: S.picks.map(({ ref, ...p }) => p), outfits: S.outfits.length, maxMakes: MAX_MAKES,
+let balance = null;                                        // WaveSpeed credits, for the page
+function publicPicks() { return { date: S.date, balance, pushAt: PUSH_AT, findAt: FIND_AT, tz: TZ, finding: Boolean(finding), findNote: S.findNote, brain: brainInfo(), picks: S.picks.map(({ ref, ...p }) => p), outfits: S.outfits.length, maxMakes: MAX_MAKES,
   drops: [...drops.values()].sort((a, b) => b.startedAt - a.startedAt).map(dropState), pins: PINS, audiences: DEFAULT_AUDIENCES }; }
 
 export function mountDaily(app) {
   const r = express.Router();
   r.use(async (_req, _res, next) => { await loadState(); rollDay(); next(); });
 
-  r.get('/today', async (_req, res) => { await tracker.ready().catch(() => {}); res.json(publicPicks()); });
+  r.get('/today', async (_req, res) => { await tracker.ready().catch(() => {}); balance = await wavespeedBalance(); res.json(publicPicks()); });
 
   // From the morning scout or by hand: { picks: [{ url, thumb, creator, views, likes, comments, shares,
   // followers, creatorAvg, ageHours, why, hasGuy, source }], replace }
   r.post('/picks', (req, res) => {
     const list = (Array.isArray(req.body?.picks) ? req.body.picks : [req.body]).map(cleanPick).filter(Boolean);
+    for (const p of list) if (p.source === 'manual') p.pasted = true;
     if (!list.length) return res.status(400).json({ error: 'send at least one video link' });
     if (req.body?.replace) S.picks = [];
     for (const p of list) if (!S.picks.some((x) => x.url === p.url)) S.picks.push(p);
@@ -344,7 +383,7 @@ export function mountDaily(app) {
     if (link) {
       const note = text.replace(link, ' ').replace(/\s+/g, ' ').trim().slice(0, 400);       // "make the guy heavyset"
       const [p] = addPicks([{ url: link, ref: await refFor(link) }], 'ask');
-      if (p && note.length > 3) { p.twist = note; saveState(); }
+      if (p) { p.pasted = true; if (note.length > 3) p.twist = note; saveState(); }
       return res.json({ reply: `Got it, I added that video${note.length > 3 ? ' with your instructions' : ''}. Tap Make it and I will watch it and suggest what to change. You read it and can edit it before anything is paid for.`, added: p ? [p.id] : [], today: publicPicks() });
     }
     const history = (Array.isArray(req.body?.history) ? req.body.history : []).slice(-5).map((h) => ({ me: String(h?.me || '').slice(0, 300), ai: String(h?.ai || '').slice(0, 400) }));
@@ -393,8 +432,9 @@ export function mountDaily(app) {
     job.variants = { busy: true, items: [] };   // keeps the cleanup loop away while it runs
     const audiences = (Array.isArray(b.audiences) ? b.audiences : []).map((a) => String(a).trim().slice(0, 40)).filter(Boolean).slice(0, 6);
     const d = { id: randomBytes(5).toString('hex'), pickId: pick?.id || null, ref: pick?.ref || null, hook: pick?.hook || '', caption: pick?.caption || '', removeText: b.removeText !== false, review: b.review !== false,
+      trimFirst: b.review !== false && (pick ? Boolean(pick.pasted) : true), extras: [],
       idea: String(b.idea || pick?.twist || '').slice(0, 400), url, job, status: 'running', step: 'starting', error: null,
-      startedAt: Date.now(), resolution: ['480p', '720p', '1080p'].includes(b.resolution) ? b.resolution : '720p',
+      startedAt: Date.now(), resolution: RESOLUTIONS.includes(b.resolution) ? b.resolution : '720p',
       audiences: audiences.length ? audiences : DEFAULT_AUDIENCES.slice(0, 4) };
     drops.set(d.id, d);
     if (pick) pick.madeAt = Date.now();
@@ -410,6 +450,54 @@ export function mountDaily(app) {
     if (d.fixing) { res.status(409).json({ error: 'the AI is still changing the plan, wait a few seconds' }); return null; }
     return d;
   };
+  // Pick the part to use, before or after the plan was made: { id, start, end, crop: null | { x, y, w, h } in 0..1 }. The plan is made (again) for that part. Free.
+  r.post('/trim', (req, res) => {
+    const d = drops.get(req.body?.id);
+    if (!d || !existsSync(d.job.src?.path || '')) return res.status(410).json({ error: 'this one expired, tap Make it again' });
+    if (!['trim', 'review'].includes(d.status) || d.fixing) return res.status(409).json({ error: 'wait until the AI is done with this one' });
+    if ([...drops.values()].filter((x) => x.status === 'running').length >= MAX_MAKES) return res.status(409).json({ error: `${MAX_MAKES} are already being made, wait for one to finish` });
+    const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0), c = req.body.crop;
+    d.cut = { start: n(req.body.start), end: n(req.body.end), crop: c ? { x: n(c.x), y: n(c.y), w: n(c.w) || 1, h: n(c.h) || 1 } : null };
+    if (d.cut.end - d.cut.start < 1) return res.status(400).json({ error: 'the clip has to be at least 1 second' });
+    d.status = 'running'; d.step = 'cutting your clip'; d.notice = ''; d.job.variants.busy = true;
+    res.json(dropState(d));
+    planDrop(d, req);
+  });
+  // Add a photo to the render: { id, role, note, file (from the library) | data (image data URL) }. Looked at by the AI first.
+  r.post('/photo', safe(async (req, res) => {
+    const d = inReview(req, res); if (!d) return;
+    const b = req.body, note = String(b.note || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!PHOTO_ROLES[b.role]) return res.status(400).json({ error: 'pick what the photo is for' });
+    if (b.role === 'more' && note.length < 4) return res.status(400).json({ error: 'write what the photo is for' });
+    if (b.role === 'other' && !d.hasGuy) return res.status(400).json({ error: 'there is no other person in this video' });
+    if (d.extras.length >= MAX_EXTRAS) return res.status(400).json({ error: `${MAX_EXTRAS} extra photos at most` });
+    if (b.role !== 'more' && d.extras.some((e) => e.role === b.role)) return res.status(400).json({ error: `there already is a photo for ${PHOTO_ROLES[b.role]}, remove that one first` });
+    d.fixing = true;
+    try {
+      let e;
+      const m = String(b.data || '').match(/^data:image\/[\w+.-]+;base64,(.+)$/);
+      if (m) {                                           // her own upload: stays a temp file of this video
+        const p = join(d.job.dir, `photo_${randomBytes(4).toString('hex')}`);
+        await writeFile(p, Buffer.from(m[1], 'base64'));
+        await imageToJpegs(p);
+        e = { name: 'your upload', token: registerFile(`${p}.full.jpg`, d.job.id), thumb: `/rf/${registerFile(`${p}.thumb.jpg`, d.job.id)}` };
+      } else {
+        const i = (await listLibrary()).find((x) => x.file === b.file);
+        if (!i) return res.status(400).json({ error: 'pick or upload a photo first' });
+        e = { name: i.name, url: i.url, thumb: i.thumb };
+      }
+      const img = e.token ? { buf: await readFile(files.get(e.token).path), type: 'image/jpeg' } : await readRef(e.url);
+      let seen;
+      try { seen = await checkPhoto(img, { role: PHOTO_ROLES[b.role], note, twist: d.twist }); } catch (err) { return res.status(400).json({ error: err.message.slice(0, 300) }); }
+      d.extras.push({ ...e, id: randomBytes(4).toString('hex'), role: b.role, note: note || seen.what, line: seen.line });
+      res.json(dropState(d));
+    } finally { d.fixing = false; }
+  }));
+  r.post('/photo/remove', (req, res) => {
+    const d = inReview(req, res); if (!d) return;
+    d.extras = d.extras.filter((e) => e.id !== req.body.photo);
+    res.json(dropState(d));
+  });
   // Save what she typed, so the prompt on the page is always the one that gets used: { id, twist, texts }
   r.post('/edit', (req, res) => {
     const d = inReview(req, res); if (!d) return;

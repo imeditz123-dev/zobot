@@ -212,6 +212,31 @@ async function processJob(job, url) {
   }
 }
 
+// ---- WaveSpeed credits: the exact price of a job and what is left. null when WaveSpeed does not answer. ----
+async function wavespeedAsk(path, body) {
+  try {
+    const r = await fetch(`https://api.wavespeed.ai/api/v3${path}`, { method: body ? 'POST' : 'GET', signal: AbortSignal.timeout(15000),
+      headers: { Authorization: `Bearer ${wavespeedKey()}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return r.ok ? (await r.json())?.data ?? null : null;
+  } catch { return null; }
+}
+let balanceCache = { at: 0, value: null };
+export async function wavespeedBalance(maxAgeMs = 60_000) {
+  if (wavespeedKey() && Date.now() - balanceCache.at > maxAgeMs) {
+    const b = (await wavespeedAsk('/balance'))?.balance;
+    balanceCache = { at: Date.now(), value: typeof b === 'number' ? b : null };
+  }
+  return balanceCache.value;
+}
+const shortOfCredits = (price, balance) => `Not enough WaveSpeed credits${price != null && balance != null ? `: this video costs $${price.toFixed(2)} and you have $${balance.toFixed(2)}` : ''}. WaveSpeed bills the seconds of the original clip and the seconds of the new video. Use a shorter clip, pick a lower quality, or top up. Nothing was charged.`;
+/** Check the price of this exact job before sending it. Returns the price, or null when unknown. Throws when the balance is too low. */
+export async function wavespeedCheck(modelPath, input) {
+  const [p, balance] = await Promise.all([wavespeedAsk('/model/price', { model_id: modelPath, input }), wavespeedBalance(0)]);
+  const price = typeof p?.discounted_price === 'number' ? p.discounted_price : null;
+  if (price != null && balance != null && balance < price) throw new Error(shortOfCredits(price, balance));
+  return price;
+}
+
 // ---- WaveSpeed: submit + poll, defensive across response shapes (also used by Recreate) ----
 export async function wavespeedRun(modelPath, input, { pollMs = 2500, timeoutMs = 360000 } = {}) {
   const key = wavespeedKey();
@@ -222,6 +247,7 @@ export async function wavespeedRun(modelPath, input, { pollMs = 2500, timeoutMs 
     body: JSON.stringify(input),
   });
   const sj = await submit.json().catch(() => ({}));
+  if (!submit.ok && (sj?.code === 1407 || /insufficient|not enough (credit|balance)|top.?up/i.test(JSON.stringify(sj)))) throw new Error(shortOfCredits(null, null));
   if (!submit.ok) throw new Error(`WaveSpeed submit ${submit.status}: ${JSON.stringify(sj).slice(0, 400)}`);
   const id = sj?.data?.id || sj?.data?.request_id || sj?.id || sj?.request_id;
   if (!id) throw new Error(`WaveSpeed: no prediction id in ${JSON.stringify(sj).slice(0, 400)}`);
