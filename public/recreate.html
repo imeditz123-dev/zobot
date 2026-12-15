@@ -106,6 +106,17 @@
   body[data-mode="image"] .m-video, body[data-mode="image"] .m-landing { display:none !important; }
   body[data-mode="landing"] .m-shop, body[data-mode="video"] .m-shop, body[data-mode="image"] .m-shop { display:none !important; }
   body[data-mode="shop"] .m-video, body[data-mode="shop"] .m-image, body[data-mode="shop"] .m-landing, body[data-mode="shop"] .m-noshop { display:none !important; }
+  body:not([data-mode="variants"]) .m-var { display:none !important; }
+  body:not([data-mode="daily"]) .m-daily { display:none !important; }
+  body[data-mode="daily"] .m-video, body[data-mode="daily"] .m-image, body[data-mode="daily"] .m-landing, body[data-mode="daily"] .m-shop, body[data-mode="daily"] .m-novar { display:none !important; }
+  .pick { display:grid; grid-template-columns:96px 1fr; gap:10px; background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; }
+  .pick img, .pick .noimg { width:96px; height:170px; object-fit:cover; border-radius:8px; background:#151b26; display:flex; align-items:center; justify-content:center; font-size:28px; }
+  .pick .stats { font-size:13px; color:var(--mut); margin:4px 0; } .why { font-size:14px; margin:4px 0 8px; }
+  body[data-mode="variants"] .m-video, body[data-mode="variants"] .m-image, body[data-mode="variants"] .m-landing, body[data-mode="variants"] .m-shop, body[data-mode="variants"] .m-novar { display:none !important; }
+  .vitem { background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; }
+  .vitem video { width:100%; max-height:60vh; border-radius:10px; background:#000; display:block; }
+  .vbadge { display:inline-block; background:var(--acc, #7c5cff); color:#fff; border-radius:999px; padding:2px 9px; font-size:12px; font-weight:700; margin-right:6px; }
+  .vcap { white-space:pre-wrap; font-size:14px; background:#151b26; border-radius:8px; padding:8px; margin-top:6px; }
   /* TikTok Shop */
   .scene { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:8px; margin-top:10px; }
   .scene.off { opacity:.45; }
@@ -135,6 +146,65 @@
     <span>Reference photo → your face / body / outfit → Nano Banana Pro, GPT Image 2 or Wan 2.7 Edit</span></button>
   <button class="choice" id="goShop"><span class="big">🛍️</span><b>TikTok Shop recreate</b>
     <span>Shop video link → same scenes with your model + the product → Kling / Wan / Seedance, batch ready</span></button>
+  <button class="choice" id="goDaily"><span class="big">📅</span><b>Daily picks</b>
+    <span>Today's rising reels → tap Make it → your model + fresh outfit → Instagram + TikTok folders</span></button>
+  <button class="choice" id="goVar"><span class="big">🧪</span><b>Test variants</b>
+    <span>One finished video → 2 to 6 copies, each with its own audience, hook, caption + hashtags for trial reels (free)</span></button>
+</div>
+
+<!-- ============ DAILY ============ -->
+<div class="card m-daily" id="d1">
+  <div class="step">Today's picks <small id="dDate"></small></div>
+  <div class="status" id="dInfo"><span class="spin"></span>Loading…</div>
+  <div id="dPicks"></div>
+  <div class="row" style="margin-top:10px">
+    <input type="text" id="dUrl" class="grow" placeholder="paste a reel / TikTok link to add it" />
+    <button class="sec" id="dAdd">＋ Add</button>
+  </div>
+</div>
+<div class="card m-daily" id="d2">
+  <div class="step">Settings for each video</div>
+  <label>Audiences <small>one copy each, for Instagram and for TikTok</small></label>
+  <div class="chips" id="dAudChips"></div>
+  <label>Quality</label>
+  <div class="chips" id="dResChips"></div>
+  <div class="status" id="dRefs"></div>
+</div>
+<div class="card m-daily" id="d3">
+  <div class="step">Made today <small>folders are kept 24 h, save them</small></div>
+  <div id="dDrops"><div class="status">Nothing made yet. Tap ✅ Make it on a pick.</div></div>
+</div>
+
+<!-- ============ VARIANTS ============ -->
+<div class="card m-var" id="v1">
+  <div class="step">1 · Video to test <small>a finished video</small></div>
+  <div class="row">
+    <button class="grow" id="vUpload">⬆️ Upload video</button>
+    <button class="sec grow" id="vFromRes">🎬 From my Results</button>
+  </div>
+  <input type="file" id="vFile" accept="video/*" class="hidden" />
+  <div class="hist" id="vResList"></div>
+  <div class="status" id="vSrcStatus">Tip: under any finished video in Results, tap <b>🧪 Test variants</b>.</div>
+  <video id="vSrcVid" class="result hidden" playsinline controls loop preload="metadata"></video>
+</div>
+<div class="card m-var" id="v2">
+  <div class="step">2 · Audiences <small>one copy per audience, up to 6</small></div>
+  <div class="chips" id="vAudChips"></div>
+  <div class="row" style="margin-top:8px">
+    <input type="text" id="vAudNew" class="grow" placeholder="add your own, e.g. tattooed girls" />
+    <button class="sec" id="vAudAdd">＋ Add</button>
+  </div>
+  <div class="status" id="vAudNote"></div>
+  <label><input type="checkbox" id="vHook" checked /> Put the hook text on the video</label>
+  <label>Notes for the AI (optional)</label>
+  <input type="text" id="vNotes" placeholder="e.g. rage bait, she's 5ft, keep it playful" />
+  <button class="wide" id="vGo">🧪 Make variants (free)</button>
+  <div class="status" id="vStatus"></div>
+</div>
+<div class="card m-var" id="v3">
+  <div class="step">3 · Your copies <small>post each as a trial reel, a few hours apart</small></div>
+  <div class="status" id="vInfo">Your copies show up here. Each one differs in start, length, zoom, mirror, speed, colour and text, so Instagram treats them as separate videos.</div>
+  <div id="vItems"></div>
 </div>
 
 <!-- ============ IMAGE 1. REFERENCE PHOTO ============ -->
@@ -232,7 +302,7 @@
 </div>
 
 <!-- ============ 3. REFERENCES ============ -->
-<div class="card m-work" id="c3">
+<div class="card m-work m-novar" id="c3">
   <div class="step"><span><span class="m-video">3</span><span class="m-image">2</span><span class="m-shop">2</span> · Your model</span> <small id="pickHint">tap in order: Image 1, 2, 3…</small></div>
   <div class="chips" id="roleFilter"></div>
   <div class="grid" id="grid"></div>
@@ -254,11 +324,15 @@
 </div>
 
 <!-- ============ 4. PROMPT ============ -->
-<div class="card locked m-work m-noshop" id="c4">
+<div class="card locked m-work m-noshop m-novar" id="c4">
   <div class="step"><span><span class="m-video">4</span><span class="m-image">3</span> · Prompt</span></div>
   <div class="chips" id="tplChips"></div>
   <label>Outfit</label>
   <div class="chips" id="outfitChips"></div>
+  <div class="hidden" id="rotBox">
+    <div class="chips" id="spiceChips" style="margin-top:8px"></div>
+    <div class="status" id="rotNote"></div>
+  </div>
   <label>Background</label>
   <div class="chips" id="bgChips"></div>
   <label>Extra direction (optional)</label>
@@ -398,14 +472,15 @@ const TEMPLATES = [
   ['faceswap','Face swap'], ['fullswap','Full body swap'], ['recreate','Recreate scene'], ['custom','Custom'],
 ];
 // Where the outfit / background come from (step 4 chips)
-const OUTFIT_OPTS = [['video','Same as video'], ['image','From my outfit image']];
+const OUTFIT_OPTS = [['video','Same as video'], ['image','From my outfit image'], ['rotate','🔄 Rotate my outfits']];
 const BG_OPTS = [['video','Same as video'], ['image','From my background image']];
 // One image can show several things, so images carry a SET of tags.
 // "shape" = body shape only (bust, waist, hips, butt); its face/hair/outfit are ignored.
 // "lower" = lower body, "bust" = breast size, "butt" = butt size (each used only for that part).
-const TAGS = ['face','upper','lower','body','shape','bust','butt','outfit','background','other'];
+// safe / bold / crazy = how spicy an outfit photo is (outfit rotation can stick to one level)
+const TAGS = ['face','upper','lower','body','shape','bust','butt','outfit','safe','bold','crazy','background','other'];
 const TAG_LABEL = { face:'Face', upper:'Upper body', lower:'Lower body', body:'Full body', shape:'Body shape only',
-  bust:'Breast size', butt:'Butt size', outfit:'Outfit', background:'Background', other:'Other' };
+  bust:'Breast size', butt:'Butt size', outfit:'Outfit', safe:'🌶 Safe', bold:'🌶🌶 Bold', crazy:'🌶🌶🌶 Crazy', background:'Background', other:'Other' };
 const tagText = (tags) => (tags || ['other']).map((t) => TAG_LABEL[t] || t).join(' + ');
 
 // ---------- password (stored once; can arrive via ?pass= from the Shortcut) ----------
@@ -854,6 +929,63 @@ function buildTpl() {
   chipRow('bgChips', BG_OPTS.map(([v,l]) => [v, v === 'video' ? srcLabel : l]), bgSrc, (v) => { bgSrc = v; store.set('recreate_bg', v); });
   const hide = tpl === 'custom';
   for (const id of ['outfitChips','bgChips']) { $(id).classList.toggle('hidden', hide); $(id).previousElementSibling.classList.toggle('hidden', hide); }
+  buildRotation();
+}
+// ---- outfit rotation: each video gets the next outfit-tagged photo you haven't used lately ----
+let spice = store.get('recreate_spice', 'any'), rotId = store.get('recreate_rot', '');
+const SPICES = [['any','Any outfit'], ['safe','🌶 Safe'], ['bold','🌶🌶 Bold'], ['crazy','🌶🌶🌶 Crazy']];
+const usedOutfits = () => { try { return JSON.parse(store.get('recreate_outfit_used', '[]')) || []; } catch { return []; } };
+function outfitPool() {
+  return library.filter((i) => (i.tags || []).includes('outfit') && !selected.includes(i.file)
+    && (spice === 'any' || (i.tags || []).includes(spice)));
+}
+// the outfit for the next video (least recently used first); stays the same until you generate or skip
+function rotItem() {
+  if (outfitSrc !== 'rotate' || tpl === 'custom') return null;
+  const pool = outfitPool();
+  if (!pool.length) return null;
+  const cur = pool.find((i) => i.id === rotId);
+  if (cur) return cur;
+  const used = usedOutfits();
+  const next = pool.slice().sort((a, b) => used.indexOf(a.id) - used.indexOf(b.id))[0];
+  rotId = next.id; store.set('recreate_rot', rotId);
+  return next;
+}
+function markOutfitUsed() {
+  const it = rotItem(); if (!it) return;
+  const used = usedOutfits().filter((x) => x !== it.id); used.push(it.id);
+  store.set('recreate_outfit_used', JSON.stringify(used.slice(-200)));
+  rotId = ''; store.set('recreate_rot', '');
+  buildRotation(); refreshPrompt(true);
+}
+function buildRotation() {
+  const on = outfitSrc === 'rotate' && tpl !== 'custom';
+  $('rotBox').classList.toggle('hidden', !on);
+  if (!on) return;
+  $('spiceChips').innerHTML = SPICES.map(([v,l]) => `<button class="chip${v===spice?' on':''}" data-v="${v}">${l}</button>`).join('');
+  $('spiceChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { spice = b.dataset.v; store.set('recreate_spice', spice); rotId = ''; buildRotation(); refreshPrompt(true); });
+  const it = rotItem(), n = outfitPool().length;
+  if (!it) {
+    setStatus('rotNote', `No ${spice === 'any' ? '' : spice + ' '}outfit photos yet. In the library, tag photos <b>Outfit</b>${spice === 'any' ? '' : ' + <b>' + TAG_LABEL[spice] + '</b>'} (tap ✎ Tags), then they rotate here automatically.`, 'warn');
+    return;
+  }
+  const max = mode === 'image' ? 15 : 10;
+  setStatus('rotNote', `<div class="row" style="align-items:center;gap:10px"><img src="${it.thumb}" style="width:54px;height:72px;object-fit:cover;border-radius:8px">
+    <div class="grow">Next outfit: <b>${esc(it.name && it.name !== 'ref' ? it.name : 'outfit photo')}</b><br><small>added as Image ${selected.length + 1 + pickOffset()} · ${n} outfit${n === 1 ? '' : 's'} in rotation, a new one after each render</small>
+    ${selected.length >= max ? '<br><small style="color:var(--warn)">Unpick one photo: the outfit needs a free slot.</small>' : ''}</div>
+    <button class="sec" id="rotSkip">⏭ Skip</button></div>`);
+  $('rotSkip').onclick = () => {
+    const used = usedOutfits().filter((x) => x !== it.id); used.push(it.id);
+    store.set('recreate_outfit_used', JSON.stringify(used.slice(-200)));
+    rotId = ''; store.set('recreate_rot', ''); buildRotation(); refreshPrompt(true);
+  };
+}
+// picks + the rotated outfit photo (always last), as library items
+function allPicks() {
+  const max = mode === 'image' ? 15 : 10;
+  const picks = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean);
+  const rot = rotItem();
+  return rot ? [...picks.slice(0, max - 1), rot] : picks;
 }
 let outfitSrc = store.get('recreate_outfit', 'video'), bgSrc = store.get('recreate_bg', 'video');
 if (tpl === 'swap_newoutfit') { tpl = 'fullswap'; outfitSrc = 'image'; }   // old template, now a chip
@@ -893,7 +1025,10 @@ function simplePrompt() {
   });
   // an image tagged Outfit/Background; if none is tagged, fall back to the last pick that isn't a face or body-part shot
   const lastOther = () => { const o = all.filter((n) => !face.includes(n) && !partImgs.includes(n)); return [o.length ? o[o.length - 1] : all[all.length - 1]]; };
-  const outfit = outfitSrc === 'image' ? (withTag('outfit').length ? withTag('outfit') : lastOther()) : [];
+  const rot = rotItem();
+  const rotN = rot ? Math.min(picks.length, (mode === 'image' ? 15 : 10) - 1) + 1 + off : 0;
+  const outfit = outfitSrc === 'rotate' ? (rotN ? [rotN] : []) : outfitSrc === 'image' ? (withTag('outfit').length ? withTag('outfit') : lastOther()) : [];
+  const outfitOnly = rotN ? ` Use Image ${rotN} only for the outfit.` : '';
   const bg = bgSrc === 'image' ? (withTag('background').length ? withTag('background') : lastOther()) : [];
   const same = img
     ? `She has exactly the same pose, body position and facial expression as the woman in Image 1, with the same ${bg.length ? 'framing and camera angle' : 'framing, camera angle, background and lighting'}.`
@@ -903,7 +1038,7 @@ function simplePrompt() {
   if (tpl === 'faceswap') {
     s.push(`Replace the woman's face and hair in ${V} with the exact face and hair of the woman in ${imgList(face)}.`);
     s.push(...partLines);
-    if (outfit.length) s.push(`${partLines.length ? '' : `Keep her body the same as in ${V}. `}She wears the exact outfit from ${imgList(outfit)}.`);
+    if (outfit.length) s.push(`${partLines.length ? '' : `Keep her body the same as in ${V}. `}She wears the exact outfit from ${imgList(outfit)}.${outfitOnly}`);
     else s.push(partLines.length ? `Keep her outfit exactly the same as in ${V}.` : `Keep her body and outfit exactly the same as in ${V}.`);
   } else {
     const who = [...new Set([...face, ...body])].sort((a, b) => a - b);
@@ -913,7 +1048,7 @@ function simplePrompt() {
     if (body.length && body.join() === face.join()) s.push(`She has the exact face, hair and body from ${imgList(face)}.`);
     else s.push(`She has the exact face and hair from ${imgList(face)}${body.length ? ` and the exact body from ${imgList(body)}` : ''}.`);
     s.push(...partLines);
-    if (outfit.length) s.push(`She wears the exact outfit from ${imgList(outfit)}.`);
+    if (outfit.length) s.push(`She wears the exact outfit from ${imgList(outfit)}.${outfitOnly}`);
     else s.push(`Keep her outfit exactly the same as in ${V}.`);
   }
   if (bg.length) s.push(`Place her in the exact background and setting from ${imgList(bg)}, with lighting that matches it.`);
@@ -925,6 +1060,7 @@ function simplePrompt() {
 // Auto-fill unless the user has typed their own changes (then only the Reset button or a template tap overwrites).
 let lastAuto = store.get('recreate_lastauto');
 function refreshPrompt(force) {
+  if (typeof buildRotation === 'function' && $('rotBox')) buildRotation();
   const picks = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean);
   const has = (t) => picks.some((p) => (p.tags || []).includes(t));
   const miss = [outfitSrc === 'image' && !has('outfit') && 'Outfit', bgSrc === 'image' && !has('background') && 'Background'].filter(Boolean);
@@ -945,7 +1081,8 @@ $('extra').oninput = () => { store.set('recreate_extra', $('extra').value); refr
 $('resetPromptBtn').onclick = () => { refreshPrompt(true); setStatus('promptStatus', ''); };
 
 $('autoBtn').onclick = async () => {
-  const refs = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean).map((i) => ({ url:i.url, role:tagText(i.tags).toLowerCase(), name:i.name }));
+  const rotIt = rotItem();
+  const refs = allPicks().map((i) => ({ url:i.url, role: i === rotIt ? 'outfit only' : tagText(i.tags).toLowerCase(), name:i.name }));
   if (!refs.length) return setStatus('promptStatus',`Pick at least one image in step ${mode === 'image' ? 2 : 3} first.`,'warn');
   const jid = mode === 'image' ? imgJobId : jobId;
   if (!jid) return setStatus('promptStatus', mode === 'image' ? 'Add the reference photo in step 1 first.' : 'Get a video in step 1 first.', 'warn');
@@ -1001,7 +1138,8 @@ $('genBtn').onclick = async () => {
   if (!job.edit && (aspectMode !== 'orig' || startT > 0.05 || endT < job.src.dur - 0.05)) {
     if (!confirm('You changed the trim/crop but did not tap Apply, so the full original clip will be used. Continue?')) return;
   }
-  const refUrls = selected.map((f) => library.find((i) => i.file === f)?.url).filter(Boolean);
+  const refUrls = allPicks().map((i) => i.url);
+  const rotNow = rotItem();
   const seedV = $('seed').value.trim();
   $('genBtn').disabled = true;
   try {
@@ -1009,7 +1147,9 @@ $('genBtn').onclick = async () => {
       jobId, prompt, refUrls, resolution:res, aspect_ratio:outAspect, duration:Number($('dur').value),
       generate_audio: $('audio').checked, enable_prompt_expansion: $('expand').checked,
       ...(seedV ? { seed: parseInt(seedV, 10) } : {}),
+      ...(rotNow ? { outfitName: rotNow.name && rotNow.name !== 'ref' ? rotNow.name : rotNow.id } : {}),
     });
+    if (rotNow) markOutfitUsed();
     setStatus('genStatus', `<span class="spin"></span>Rendering on Wan 3.0 (usually 1 to 6 minutes). Cost about $${r.params.cost}. You can keep this open.`);
     pendingPrompts[r.genId] = prompt;
     poll();
@@ -1096,11 +1236,13 @@ $('imgGenBtn').onclick = async () => {
   const prompt = $('prompt').value.trim();
   if (!imgJobId) return setStatus('imgGenStatus','Add the reference photo in step 1 first.','warn');
   if (!prompt) return setStatus('imgGenStatus','Pick your images in step 2 so the prompt fills in (or type one in step 3).','warn');
-  const refUrls = selected.map((f) => library.find((i) => i.file === f)?.url).filter(Boolean);
+  const refUrls = allPicks().map((i) => i.url);
+  const rotNow = rotItem();
   $('imgGenBtn').disabled = true;
   try {
     const r = await api('/image/generate', { jobId: imgJobId, model: imgModel, prompt, refUrls,
       resolution: imgRes, quality: imgQual, aspect_ratio: imgAsp === 'auto' ? null : imgAsp });
+    if (rotNow) markOutfitUsed();
     setStatus('imgGenStatus', `<span class="spin"></span>Generating with ${esc(r.params.model)} (usually 10 to 60 seconds). Cost about $${r.params.cost}.`);
     pendingPrompts[r.genId] = prompt;
     pollImg();
@@ -1121,12 +1263,16 @@ function setMode(m) {
   $('subLine').textContent = m === 'video' ? 'Link → trim & crop → your model → Wan 3.0'
     : m === 'image' ? 'Reference photo → your model → Nano Banana Pro / GPT Image 2 / Wan 2.7'
     : m === 'shop' ? 'Shop video → same scenes with your model + the product'
+    : m === 'variants' ? 'One video → audience-targeted copies for trial reels'
+    : m === 'daily' ? 'Rising reels → your model → Instagram + TikTok folders'
     : 'What do you want to make?';
   $('pickHint').textContent = m === 'image' ? 'tap in order: Image 2, 3, 4… (Image 1 = the photo)' : m === 'shop' ? 'pick your face + hair photos' : 'tap in order: Image 1, 2, 3…';
   $('autoBtn').textContent = m === 'image' ? '✨ AI version (looks at the photo, free)' : '✨ AI version (looks at clip, free)';
   if (m === 'image') { $('c4').classList.toggle('locked', !imgJobId); buildImgGen(); }
   if (m === 'video') { $('c4').classList.toggle('locked', !job?.src); if (!qs.get('url')) tryAutoClipboard(); }
   if (m === 'shop') { buildShopSettings(); if (sJobId && !sJob) sPoll(); sBatchPoll(); }
+  if (m === 'variants') { vInit(); }
+  if (m === 'daily') { dLoad(); }
   setStatus('promptStatus', '');
   buildTpl(); renderGrid(); refreshPrompt();
   window.scrollTo(0, 0);
@@ -1134,6 +1280,8 @@ function setMode(m) {
 $('goVideo').onclick = () => setMode('video');
 $('goImage').onclick = () => setMode('image');
 $('goShop').onclick = () => setMode('shop');
+$('goVar').onclick = () => setMode('variants');
+$('goDaily').onclick = () => setMode('daily');
 $('homeBtn').onclick = () => setMode('landing');
 
 // ================= TIKTOK SHOP =================
@@ -1394,6 +1542,210 @@ async function sBatchPoll() {
 
 shopApi('/config').then((c) => { SCONF = c; buildShopSettings(); }).catch(() => {});
 
+
+
+// ================= DAILY PICKS =================
+async function dApi(path, body) {
+  const res = await fetch('/api/daily' + path, { method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type':'application/json', 'x-dash-pass': pass() }, body: body ? JSON.stringify(body) : undefined });
+  const j = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new Error('Wrong or missing dashboard password (bottom of page)');
+  if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status));
+  return j;
+}
+let D = null, dPollT = null, dSig = '';
+let dAud = (() => { try { return JSON.parse(store.get('daily_aud', '[]')) || []; } catch { return []; } })();
+let dRes = store.get('daily_res', '720p');
+const kfmt = (n) => n == null ? '?' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n);
+async function dLoad() {
+  clearTimeout(dPollT);
+  try { D = await dApi('/today'); renderD(); }
+  catch (e) { setStatus('dInfo', esc(e.message), 'err'); }
+  if (D && D.drops.some((x) => x.status === 'running')) dPollT = setTimeout(dLoad, 4000);
+}
+function renderD() {
+  $('dDate').textContent = D.date + ' · push at ' + D.pushAt + ' Central';
+  setStatus('dInfo', D.picks.length
+    ? `${D.picks.length} pick${D.picks.length === 1 ? '' : 's'} · ${D.outfits} fresh outfit${D.outfits === 1 ? '' : 's'} today · make up to ${D.maxMakes} at a time`
+    : 'No picks yet today. The morning scout posts them before ' + D.pushAt + '. You can paste a link below anytime.');
+  const sig = JSON.stringify([D.picks, dAud, dRes, D.drops.map((x) => [x.id, x.status, x.step, x.items.map((i) => i.status)])]);
+  if (sig === dSig) return; dSig = sig;
+  const all = [...new Set([...dAud, ...(D.audiences || [])])];
+  $('dAudChips').innerHTML = all.map((a) => `<button class="chip${dAud.includes(a) ? ' on' : ''}" data-a="${esc(a)}">${esc(a)}</button>`).join('');
+  $('dAudChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => {
+    const a = b.dataset.a; if (dAud.includes(a)) dAud = dAud.filter((x) => x !== a); else if (dAud.length < 6) dAud.push(a);
+    store.set('daily_aud', JSON.stringify(dAud)); renderD();
+  });
+  $('dResChips').innerHTML = ['480p','720p','1080p'].map((r) => `<button class="chip${r === dRes ? ' on' : ''}" data-r="${r}">${r} · ~$${(PRICES[r] * 15).toFixed(2)} max</button>`).join('');
+  $('dResChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { dRes = b.dataset.r; store.set('daily_res', dRes); renderD(); });
+  setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, guy <b>${esc(D.pins.guy)}</b> (only when a guy is in the video). Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
+  $('dPicks').innerHTML = D.picks.map((p) => `<div class="pick">
+    ${p.thumb ? `<img src="${esc(p.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="noimg">🎬</div>'}
+    <div><b>${esc(p.creator || p.platform)}</b>${p.hasGuy ? ' · 👨 guy' : ''}
+      <div class="stats">👁 ${kfmt(p.views)} · ❤️ ${kfmt(p.likes)} · 💬 ${kfmt(p.comments)}${p.shares != null ? ' · ↗ ' + kfmt(p.shares) : ''}${p.ageHours != null ? ' · ' + Math.round(p.ageHours) + 'h old' : ''}${p.creatorAvg && p.views ? ' · ' + (p.views / p.creatorAvg).toFixed(1) + '× their usual' : ''}</div>
+      <div class="why">${esc(p.why)}</div>
+      <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">▶ Watch</a>
+        <button data-make="${p.id}" ${p.madeAt ? 'disabled' : ''}>${p.madeAt ? '✓ Made' : '✅ Make it'}</button>
+        <button data-drop-pick="${p.id}">✕</button></div></div></div>`).join('');
+  $('dPicks').querySelectorAll('[data-make]').forEach((b) => b.onclick = () => dMake({ pickId: b.dataset.make }));
+  $('dPicks').querySelectorAll('[data-drop-pick]').forEach((b) => b.onclick = async () => {
+    try { D = await dApi('/picks/remove', { id: b.dataset.dropPick }); renderD(); } catch (e) { alert(e.message); }
+  });
+  $('dDrops').innerHTML = D.drops.length ? D.drops.map((x) => {
+    const n = x.items.length, done = x.items.filter((i) => i.status === 'done').length;
+    return `<div class="vitem"><div class="meta">${new Date(x.startedAt).toLocaleTimeString()}${x.outfit ? ' · outfit: ' + esc(x.outfit) : ''}${x.cost ? ' · $' + x.cost : ''}${x.hasGuy ? ' · 👨 guy' : ''}</div>
+      ${x.summary ? `<div class="why">${esc(x.summary)}</div>` : ''}
+      ${x.status === 'error' ? `<div class="status err">❌ ${esc(x.error)}</div>`
+        : x.status === 'done' ? `<div class="status ok">✅ Ready: ${done} copies</div>`
+        : `<div class="status"><span class="spin"></span>${esc(x.step)}${n ? ` (${done} of ${n} copies)` : ''}…</div>`}
+      ${x.video ? `<video class="result" src="${x.video}" playsinline controls loop preload="metadata"></video>` : ''}
+      <div class="links">
+        ${x.igZip ? `<a href="${saveLink(x.igZip)}">📁 Instagram folder</a>` : ''}
+        ${x.ttZip ? `<a href="${saveLink(x.ttZip)}">📁 TikTok folder</a>` : ''}
+        ${x.video ? `<a href="${saveLink(x.video)}">⬇ Main video</a>` : ''}
+      </div></div>`;
+  }).join('') : '<div class="status">Nothing made yet. Tap ✅ Make it on a pick.</div>';
+}
+async function dMake(body) {
+  const auds = dAud.length ? dAud : D.audiences.slice(0, 4);
+  if (!confirm(`Make this video?\n\nWan 3.0 ${dRes}, up to about $${(PRICES[dRes] * 15).toFixed(2)} (15 s max)\nthen ${auds.length} audience copies x Instagram + TikTok (free).`)) return;
+  try { await dApi('/make', { ...body, audiences: auds, resolution: dRes }); dLoad(); $('d3').scrollIntoView({ behavior: 'smooth' }); }
+  catch (e) { alert(e.message); }
+}
+$('dAdd').onclick = async () => {
+  const url = $('dUrl').value.trim(); if (!url) return;
+  try { D = await dApi('/picks', { url, source: 'manual' }); $('dUrl').value = ''; renderD(); }
+  catch (e) { alert(e.message); }
+};
+
+// ================= TEST VARIANTS =================
+async function varApi(path, body) {
+  const res = await fetch('/api/variants' + path, { method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type':'application/json', 'x-dash-pass': pass() }, body: body ? JSON.stringify(body) : undefined });
+  const j = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new Error('Wrong or missing dashboard password (bottom of page)');
+  if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status));
+  return j;
+}
+let vConf = null, vSrc = null, vSetId = store.get('variant_set', ''), vSet = null, vPollT = null, vSig = '';
+let vAud = (() => { try { return JSON.parse(store.get('variant_aud', '[]')) || []; } catch { return []; } })();
+let vCustom = (() => { try { return JSON.parse(store.get('variant_custom', '[]')) || []; } catch { return []; } })();
+async function vInit() {
+  if (!vConf) { try { vConf = await varApi('/config'); } catch (e) { setStatus('vStatus', esc(e.message), 'err'); vConf = { audiences: [], max: 6 }; } }
+  buildVAud();
+  if (vSetId && !vSet) vPoll();
+}
+function buildVAud() {
+  const all = [...new Set([...vCustom, ...(vConf?.audiences || [])])];
+  $('vAudChips').innerHTML = all.map((a) => `<button class="chip${vAud.includes(a) ? ' on' : ''}" data-a="${esc(a)}">${esc(a)}</button>`).join('');
+  $('vAudChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => {
+    const a = b.dataset.a;
+    if (vAud.includes(a)) vAud = vAud.filter((x) => x !== a); else if (vAud.length < (vConf?.max || 6)) vAud.push(a);
+    store.set('variant_aud', JSON.stringify(vAud)); buildVAud();
+  });
+  setStatus('vAudNote', vAud.length ? `${vAud.length} cop${vAud.length === 1 ? 'y' : 'ies'}: ${esc(vAud.join(', '))}` : 'Pick 2 to 6, or pick none and the AI chooses 4 that fit the video.');
+}
+$('vAudAdd').onclick = () => {
+  const a = $('vAudNew').value.trim().slice(0, 40); if (!a) return;
+  if (!vCustom.includes(a)) vCustom.unshift(a);
+  if (!vAud.includes(a) && vAud.length < (vConf?.max || 6)) vAud.push(a);
+  store.set('variant_custom', JSON.stringify(vCustom.slice(0, 20))); store.set('variant_aud', JSON.stringify(vAud));
+  $('vAudNew').value = ''; buildVAud();
+};
+function vSetSource(src) {
+  vSrc = src;
+  $('vResList').innerHTML = '';
+  if (src.url) { $('vSrcVid').src = src.url; $('vSrcVid').classList.remove('hidden'); }
+  setStatus('vSrcStatus', '✅ Video ready. Pick audiences below.', 'ok');
+}
+$('vFromRes').onclick = () => {
+  const h = JSON.parse(store.get('recreate_history', '[]') || '[]').filter((g) => (g.params?.kind !== 'image') && /\/rf\//.test(g.url || '') && Date.now() - (g.at || 0) < 24 * 3600 * 1000);
+  $('vResList').innerHTML = h.length ? h.slice(0, 12).map((g, k) => `<div class="hitem"><video class="result" src="${g.url}" playsinline muted preload="metadata"></video>
+    <button class="wide sec" data-k="${k}" style="margin-top:4px">Use this one</button></div>`).join('')
+    : '<div class="status">No videos from the last 24 hours on this phone. Upload one instead.</div>';
+  $('vResList').querySelectorAll('[data-k]').forEach((b) => b.onclick = () => vSetSource({ url: h[Number(b.dataset.k)].url }));
+};
+$('vUpload').onclick = () => $('vFile').click();
+$('vFile').onchange = () => {
+  const f = $('vFile').files[0]; if (!f) return;
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/recreate/upload');
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.setRequestHeader('x-filename', f.name || 'video.mp4');
+  xhr.setRequestHeader('x-dash-pass', pass());
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) setStatus('vSrcStatus', `<span class="spin"></span>Uploading ${Math.round(e.loaded / e.total * 100)}%…`); };
+  xhr.onload = () => {
+    let j = {}; try { j = JSON.parse(xhr.responseText); } catch {}
+    if (xhr.status !== 200) return setStatus('vSrcStatus', esc(j.error || ('Upload failed: HTTP ' + xhr.status)), 'err');
+    $('vSrcVid').src = URL.createObjectURL(f); $('vSrcVid').classList.remove('hidden');
+    vSrc = { jobId: j.jobId }; setStatus('vSrcStatus', '✅ Uploaded. Pick audiences below.', 'ok');
+  };
+  xhr.onerror = () => setStatus('vSrcStatus', 'Upload failed (network).', 'err');
+  xhr.send(f); $('vFile').value = '';
+};
+$('vGo').onclick = async () => {
+  if (!vSrc) return setStatus('vStatus', 'Pick or upload a video in step 1 first.', 'warn');
+  if (vAud.length === 1) return setStatus('vStatus', 'Pick at least 2 audiences (or none and the AI picks).', 'warn');
+  $('vGo').disabled = true;
+  try {
+    const r = await varApi('/start', { ...vSrc, audiences: vAud, count: 4, hookOn: $('vHook').checked, notes: $('vNotes').value.trim() });
+    vSetId = r.id; store.set('variant_set', vSetId); vSet = r; vSig = '';
+    setStatus('vStatus', '<span class="spin"></span>Writing hooks, then making the copies (about 20 seconds each)…');
+    renderV(); vPoll();
+    $('v3').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) { setStatus('vStatus', esc(e.message), 'err'); }
+  $('vGo').disabled = false;
+};
+async function vPoll() {
+  clearTimeout(vPollT);
+  if (!vSetId) return;
+  try {
+    vSet = await varApi('/job/' + vSetId);
+    renderV();
+    if (vSet.busy) vPollT = setTimeout(vPoll, 2500);
+    else setStatus('vStatus', vSet.error ? `⚠️ ${esc(vSet.error)} (copies made without new hook text)` : '✅ Done. Post each one as a trial reel.', vSet.error ? 'warn' : 'ok');
+  } catch (e) {
+    if (/expired/.test(e.message)) { vSetId = ''; store.set('variant_set', ''); setStatus('vInfo', 'Your last set expired (kept 24 h). Make a new one.'); }
+    else vPollT = setTimeout(vPoll, 5000);
+  }
+}
+function vCaption(it) { return [it.caption, (it.hashtags || []).map((h) => '#' + h).join(' ')].filter(Boolean).join('\n\n'); }
+function renderV() {
+  if (!vSet) return;
+  const sig = JSON.stringify([vSet.busy, vSet.step, vSet.items.map((i) => [i.n, i.status, i.hook, i.caption, i.url])]);
+  if (sig === vSig) return;
+  if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.hook) return;   // don't wipe a hook being edited
+  vSig = sig;
+  const n = vSet.items.length, done = vSet.items.filter((i) => i.status === 'done').length;
+  setStatus('vInfo', `Set <b>${esc(vSet.code)}</b>${vSet.summary ? ' · ' + esc(vSet.summary) : ''}<br>${done} of ${n} ready${vSet.busy ? ' · <span class="spin"></span>' + esc(vSet.step) + '…' : ''}`);
+  $('vItems').innerHTML = vSet.items.map((it) => `<div class="vitem">
+    <div><span class="vbadge">${esc(it.code)}</span><b>${esc(it.audience || 'copy')}</b></div>
+    ${it.status === 'done' ? `<video src="${it.url}" playsinline controls loop preload="metadata" style="margin-top:8px"></video>`
+      : it.status === 'error' ? `<div class="status err">❌ ${esc(it.error || 'failed')}</div>`
+      : `<div class="status"><span class="spin"></span>${it.status === 'rendering' ? 'Making this copy…' : 'Waiting…'}</div>`}
+    <label>Hook on video</label>
+    <textarea data-hook="${it.n}" style="min-height:44px">${esc(it.hook || '')}</textarea>
+    <div class="vcap">${esc(vCaption(it)) || '<i>no caption</i>'}</div>
+    <div class="links">
+      ${it.status === 'done' ? `<a href="${saveLink(it.url)}">⬇ Download</a>` : ''}
+      <button data-copy="${esc(vCaption(it))}">📋 Copy caption</button>
+      <button data-redo="${it.n}" ${it.status === 'rendering' || it.status === 'queued' ? 'disabled' : ''}>↻ Redo with my hook</button>
+      <button data-win="${esc(it.audience)}" ${vSet.busy ? 'disabled' : ''}>🏆 Won → 3 more</button>
+    </div></div>`).join('');
+  bindCopyOnly($('vItems'));
+  $('vItems').querySelectorAll('[data-redo]').forEach((b) => b.onclick = async () => {
+    const hook = $('vItems').querySelector(`[data-hook="${b.dataset.redo}"]`).value.trim();
+    try { vSet = await varApi('/redo', { id: vSetId, n: Number(b.dataset.redo), hook, hookOn: Boolean(hook) }); vSig = ''; renderV(); vPoll(); }
+    catch (e) { alert(e.message); }
+  });
+  $('vItems').querySelectorAll('[data-win]').forEach((b) => b.onclick = async () => {
+    if (!confirm(`Make 3 more copies for "${b.dataset.win}" with new hooks? (free)`)) return;
+    try { vSet = await varApi('/more', { id: vSetId, audience: b.dataset.win, count: 3, hookOn: $('vHook').checked }); vSig = ''; renderV(); vPoll();
+      setStatus('vStatus', '<span class="spin"></span>Making 3 more…'); }
+    catch (e) { alert(e.message); }
+  });
+}
+
 // ================= RESULTS =================
 const pendingPrompts = {};
 const savedGenIds = new Set(JSON.parse(store.get('recreate_seen','[]') || '[]'));
@@ -1411,10 +1763,15 @@ function resultHtml(g, live) {
       <a href="${g.url}" target="_blank" rel="noopener">▶ Open</a>
       ${live || /\/rf\//.test(g.url || '') ? `<a href="${saveLink(g.url)}">⬇ Download</a>` : ''}
       <button data-copy="${g.url}">🔗 Copy</button>
+      ${!isImg && /\/rf\//.test(g.url || '') ? `<button data-var="${g.url}">🧪 Test variants</button>` : ''}
     </div>
     ${live ? `<div class="status">${isImg ? 'iPhone: press and hold the image, then Save to Photos.' : 'iPhone: tap Open, then Share → Save Video to put it in Photos.'}</div>` : ''}</div>`;
 }
-function bindCopy(root) { root.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '✅ Copied'; } catch { prompt('Copy this link', b.dataset.copy); } }); }
+function bindCopy(root) {
+  root.querySelectorAll('[data-var]').forEach((b) => b.onclick = () => { setMode('variants'); vSetSource({ url: b.dataset.var }); });
+  bindCopyOnly(root);
+}
+function bindCopyOnly(root) { root.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '✅ Copied'; } catch { prompt('Copy this link', b.dataset.copy); } }); }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 let liveSig = '', imgLiveSig = '';
@@ -1501,7 +1858,7 @@ api('/config').then((c) => {
 }).catch(() => {});
 // Opening from the Shortcut (?url=...) skips the landing screen and goes straight to video.
 if (qs.get('url')) { setMode('video'); $('url').value = qs.get('url'); if (qs.get('auto') === '1') startFromUrl(); }
-else if (['image', 'video', 'shop'].includes(qs.get('mode'))) setMode(qs.get('mode'));
+else if (['image', 'video', 'shop', 'variants', 'daily'].includes(qs.get('mode'))) setMode(qs.get('mode'));
 else setMode('landing');
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && mode === 'video') tryAutoClipboard(); });
 window.addEventListener('resize', () => { if (job?.src) { const s = job.src, maxH = Math.min(window.innerHeight * 0.58, 560);

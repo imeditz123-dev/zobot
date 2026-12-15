@@ -4,3 +4,4 @@ node_modules/
 *.log
 scratchpad/
 .DS_Store
+outfit-refs/

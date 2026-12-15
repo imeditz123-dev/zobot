@@ -410,7 +410,8 @@ async function ensureBucket() {
 // SET of tags. "upper" = upper body, "body" = full body.
 // "shape" = body shape only (proportions), nothing else taken from that image.
 // "lower" = lower body (hips, legs), "bust" = breast size, "butt" = butt size.
-const TAGS = ['face', 'upper', 'lower', 'body', 'shape', 'bust', 'butt', 'outfit', 'background', 'other'];
+// safe / bold / crazy = how spicy an outfit photo is (used by outfit rotation)
+const TAGS = ['face', 'upper', 'lower', 'body', 'shape', 'bust', 'butt', 'outfit', 'safe', 'bold', 'crazy', 'background', 'other'];
 function normTags(input) {
   const raw = Array.isArray(input) ? input.join(' ') : String(input || '');
   const s = raw.toLowerCase()
@@ -435,13 +436,20 @@ function parseName(file) {
 function publicUrl(path) {
   return db.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
 }
+// The file list is kept in memory (Supabase is asked again only after a change or 10 min), so opening
+// the app, outfit rotation and daily drops don't keep hitting Supabase.
+let libCache = null;
+const forgetLibrary = () => { libCache = null; };
 async function listLibrary() {
+  if (libCache && Date.now() - libCache.at < 10 * 60 * 1000) return libCache.items.map((i) => ({ ...i, tags: [...i.tags] }));
   await ensureBucket();
   const { data, error } = await db.storage.from(BUCKET).list('full', { limit: 500, sortBy: { column: 'created_at', order: 'desc' } });
   if (error) throw error;
-  return (data || []).map((o) => parseName(o.name)).filter(Boolean).map((r) => ({
+  const items = (data || []).map((o) => parseName(o.name)).filter(Boolean).map((r) => ({
     ...r, url: publicUrl(`full/${r.file}`), thumb: publicUrl(`thumb/${r.file}`),
   }));
+  libCache = { at: Date.now(), items };
+  return items.map((i) => ({ ...i, tags: [...i.tags] }));
 }
 async function saveToLibrary({ tags, name, full, thumb }) {
   await ensureBucket();
@@ -450,6 +458,7 @@ async function saveToLibrary({ tags, name, full, thumb }) {
   const opts = { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false };
   let e1 = (await db.storage.from(BUCKET).upload(`full/${file}`, full, opts)).error;
   if (e1) throw e1;
+  forgetLibrary();
   let e2 = (await db.storage.from(BUCKET).upload(`thumb/${file}`, thumb, opts)).error;
   if (e2) throw e2;
   return { id, file };
@@ -637,7 +646,7 @@ setInterval(async () => {
   for (const [id, job] of jobs) {
     if (job.createdAt > cutoff) continue;
     if (job.gens.some((g) => g.status === 'running' || g.status === 'cleaning')) continue;
-    if (job.shop?.busy) continue;                      // TikTok Shop job still generating
+    if (job.shop?.busy || job.variants?.busy) continue; // TikTok Shop / variant job still working
     // cleaned results stay downloadable for 24 h (a redeploy also clears them, so save promptly)
     if (job.gens.some((g) => g.status === 'done') && job.createdAt > Date.now() - 24 * 3600 * 1000) continue;
     jobs.delete(id);
@@ -650,7 +659,7 @@ setInterval(async () => {
 export const _forTests = { makeJob, finishGen };
 // Shared with the TikTok Shop section (src/shop.js): same jobs, downloader, file serving and cleaner.
 export const core = { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe,
-  getEncoderArgs, processDownload, finishGen, WORK_ROOT };
+  getEncoderArgs, processDownload, finishGen, WORK_ROOT, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, PRICE_PER_SEC };
 
 export function mountRecreate(app) {
   const r = express.Router();
@@ -820,7 +829,8 @@ export function mountRecreate(app) {
     };
     const gen = {
       id: randomBytes(6).toString('hex'), status: 'running', url: null, error: null, startedAt: Date.now(),
-      params: { resolution, aspect_ratio: aspect, duration, refs: refUrls.length, cost: +(PRICE_PER_SEC[resolution] * duration).toFixed(2) },
+      params: { resolution, aspect_ratio: aspect, duration, refs: refUrls.length, cost: +(PRICE_PER_SEC[resolution] * duration).toFixed(2),
+        ...(b.outfitName ? { outfit: String(b.outfitName).slice(0, 60) } : {}) },
     };
     job.gens.unshift(gen);
     res.json({ genId: gen.id, params: gen.params });
@@ -946,6 +956,7 @@ export function mountRecreate(app) {
     const item = (f) => ({ ...parseName(f), url: publicUrl(`full/${f}`), thumb: publicUrl(`thumb/${f}`) });
     if (file === old.file) return res.json(item(file));
     const moved = [];
+    forgetLibrary();
     try {
       for (const dir of ['full', 'thumb']) {
         const { error } = await db.storage.from(BUCKET).move(`${dir}/${old.file}`, `${dir}/${file}`);
@@ -963,6 +974,7 @@ export function mountRecreate(app) {
   r.post('/library/delete', async (req, res) => {
     const old = parseName(String(req.body?.file || ''));
     if (!old) return res.status(400).json({ error: 'bad file' });
+    forgetLibrary();
     const { error } = await db.storage.from(BUCKET).remove([`full/${old.file}`, `thumb/${old.file}`]);
     if (error) return res.status(500).json({ error: error.message });
     res.json({ ok: true });

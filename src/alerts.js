@@ -13,7 +13,7 @@ const REPEAT_MS = 6 * 60 * 60 * 1000;
 
 const active = new Map();   // key -> { since, lastSent, text }
 
-export async function notify(title, message, { priority = 'high', tags = 'warning' } = {}) {
+export async function notify(title, message, { priority = 'high', tags = 'warning', click = '' } = {}) {
   if (!TOPIC) return false;
   try {
     // JSON publish (HTTP headers can't carry emoji in the title)
@@ -22,7 +22,7 @@ export async function notify(title, message, { priority = 'high', tags = 'warnin
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ topic: TOPIC, title, message,
         priority: { max: 5, urgent: 5, high: 4, default: 3, low: 2, min: 1 }[priority] || 3,
-        tags: String(tags).split(',').filter(Boolean) }),
+        tags: String(tags).split(',').filter(Boolean), ...(click ? { click } : {}) }),
     });
     if (!r.ok) console.warn(`[alerts] ntfy ${r.status}`);
     return r.ok;

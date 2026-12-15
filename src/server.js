@@ -15,6 +15,8 @@ import { checkHealth } from './health.js';
 import { mountReels } from './reels.js';
 import { mountRecreate } from './recreate.js';
 import { mountShop } from './shop.js';
+import { mountVariants } from './variants.js';
+import { mountDaily } from './daily.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -47,6 +49,8 @@ mountReels(app);
 mountRecreate(app);
 // --- TikTok Shop recreate (add-on): /api/shop/* ---
 mountShop(app);
+mountVariants(app);
+mountDaily(app);
 
 // --- Fanvue OAuth: connect button -> Fanvue -> callback ---
 app.get('/api/oauth/login', (req, res) => {
