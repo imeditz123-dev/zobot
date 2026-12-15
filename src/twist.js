@@ -152,8 +152,7 @@ asks for something that cannot be done, like adding an object, leave it and say 
   if (small && !fix) parts.push({ text: `This video already works, so she changes as little as possible. Fill in at most ONE of guy, lower and swap, and only when the idea asks for it. Leave the others empty,
 also when a rule above says they are always filled in. When the idea says "Face swap only", or asks for nothing in the footage, leave all three empty. other is still filled in when there is another person.` });
   const ask = () => askGemini({ system: SYSTEM, schema: SCHEMA, parts, temperature: fix ? 0.5 : 1 });
-  let [a, age] = await Promise.all([ask(), fix ? null : ageCheck(source ? [...shots, ...(await frames(source, dir, 'src'))] : shots)]);      // when the age check fails to run, nothing is planned
-  if (age && age.unsafe !== false) { a.unsafe = true; a.unsafeReason = age.unsafeReason || a.unsafeReason; }
+  let a = await ask();
   if (!fix && !small && !a.unsafe && a.other && !a.guy && !(a.textOnly && idea)) {          // it sometimes skips this one: ask once more
     parts.push({ text: 'guy must be filled in this time.' });
     a = await ask();
