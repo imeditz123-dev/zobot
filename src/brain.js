@@ -145,7 +145,7 @@ async function decideAnthropic({ system, user }) {
   return toolUse.input;
 }
 
-// Turn OFF Gemini's content filters — this is an adult (18+) creator platform, and the
+// Turn OFF Gemini's content filter
 // default filters block explicit fan messages, which made the bot go SILENT on the
 // horniest / most ready-to-spend fans. BLOCK_NONE is the most permissive allowed.
 const SAFETY_SETTINGS = [
