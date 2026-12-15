@@ -30,6 +30,7 @@
   .reel input { width:100%; font-size:16px; padding:8px 10px; }
   table { width:100%; border-collapse:collapse; font-size:14px; } th { text-align:left; color:var(--mut); font-weight:600; } td,th { padding:6px 4px; border-bottom:1px solid var(--line); }
   .ai { font-size:13px; margin:0 0 8px; } .ai button { padding:10px 12px; font-size:13px; margin-top:8px; }
+  .pb { font-size:14px; } .pb p, .pb ul { margin:2px 0 10px; } .pb ul { padding-left:18px; } .pb summary { cursor:pointer; color:var(--acc); padding:6px 0; }
   .notes { background:#0e121a; border-radius:11px; padding:10px 12px; margin-top:8px; overflow-wrap:anywhere; } .notes p, .notes ul { margin:2px 0 10px; } .notes ul { padding-left:18px; }
   .hidden { display:none !important; }
 </style>
@@ -53,8 +54,9 @@
 <div id="main" class="hidden">
   <div class="card"><div id="accs"></div>
     <div class="row" style="margin-top:10px"><span class="mut" id="when"></span>
-      <span class="row"><button id="an" type="button">Analyze best reels</button><button class="sec" id="re" type="button">Refresh</button><button class="sec" id="off" type="button">Disconnect</button></span></div>
+      <span class="row"><button id="an" type="button">Analyze all reels</button><button class="sec" id="re" type="button">Refresh</button><button class="sec" id="off" type="button">Disconnect</button></span></div>
     <div class="mut" id="anS" role="status" style="margin-top:8px"></div></div>
+  <div class="card hidden" id="pb"><h2>What works for you</h2><div id="pbT" class="pb"></div></div>
   <div class="card hidden" id="lab"><h2>What's winning by label</h2><div id="labT"></div></div>
   <div class="row"><select id="sort" aria-label="Sort reels">
     <option value="posted">Newest</option><option value="perHour">Moving fastest now</option><option value="times">Biggest vs usual</option>
@@ -68,6 +70,8 @@ const $ = (i) => document.getElementById(i);
 let D = null;
 const notes = {}, open = new Set();   // AI notes already loaded, and which reels show them
 const TIER = { top: 'Top', good: 'Good', average: 'Average', weak: 'Weak' };
+const para = (t, x) => x ? `<b>${t}</b><p>${esc(x)}</p>` : '';
+const bullets = (t, xs) => xs?.length ? `<b>${t}</b><ul>${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const n = (v) => v == null ? 'n/a' : Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
 const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 60 ? m + ' min' : m < 2880 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' days'; };
@@ -89,8 +93,7 @@ async function load() {
   if (D.connected) render();
 }
 function notesHtml(v) {
-  const p = (t, x) => x ? `<b>${t}</b><p>${esc(x)}</p>` : '';
-  const ul = (t, xs) => xs?.length ? `<b>${t}</b><ul>${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  const p = para, ul = bullets;
   return `<div class="notes">${p(`Hook, ${esc(v.hookScore)} out of 10`, v.hook)}${p('What happens', v.story)}${ul('What worked', v.strengths)}${ul('What to fix', v.weaknesses)}${
     p('Why people leave', v.retentionRisks)}${ul('Ideas to try', v.copyIdeas)}${p('Pacing', v.pacing)}${p('Look', v.visualStyle)}${p('Face', v.face)}${p('Text on screen', v.onScreenText)}</div>`;
 }
@@ -102,14 +105,26 @@ function aiHtml(r) {
     r.notesError ? `<div class="mut">AI could not watch this reel: ${esc(r.notesError)}</div>` : ''}${btn}${shown ? `<p class="mut">${esc(r.summary)}</p>` + notesHtml(notes[r.id]) : ''}</div>`;
 }
 function analysisLine() {
-  if (D.analyzing) return D.analyzing.id ? 'AI is watching one reel. This takes about a minute.' : 'AI is watching your best reels. This can take a few minutes.';
-  const a = D.lastAnalysis;
-  if (!a) return 'AI watches your best reels and explains why they worked. Reels over a week old are also checked on their own.';
-  const why = a.quotaHit ? ' Gemini ran out of credits or hit its limit, so it stopped early.' : a.errors ? ` ${a.errors} could not be watched.` : a.vision ? '' : ' No top or good reels are waiting for notes.';
-  return `Last AI check ${ago(a.at)} ago: ${a.vision} ${a.vision === 1 ? 'reel' : 'reels'} watched.${why}`;
+  const A = D.analyzing, b = D.backfill, a = D.lastAnalysis;
+  if (A) return A.id ? 'AI is watching one reel. This takes about a minute.' : `AI is watching your reels: ${A.done} of ${A.total} done. You can close this page, it keeps going.`;
+  if (b?.pausedUntil > Date.now()) return `Paused: Gemini ran out of credits or hit its limit. It tries again by itself, ${D.toWatch} reels to go.`;
+  if (b) return `${D.toWatch} reels to go. It continues by itself within 10 minutes.`;
+  const auto = `New reels are analyzed by themselves ${D.matureDays} days after you post them.`;
+  if (!a) return auto;
+  const why = a.quotaHit ? ' Gemini ran out of credits or hit its limit, so it stopped early.' : a.errors ? ` ${a.errors} could not be watched.` : '';
+  return `Last AI check ${ago(a.at)} ago: ${a.vision} ${a.vision === 1 ? 'reel' : 'reels'} watched.${why} ${auto}`;
+}
+function playbookHtml(b) {
+  return para('', b.summary).replace('<b></b>', '') + bullets('Do more', b.doMore) + bullets('Avoid', b.avoid)
+    + `<details${$('pbT').querySelector('details')?.open ? ' open' : ''}><summary>Ideas, hooks and captions</summary>${bullets('Reel ideas', b.ideas)}${bullets('Look for videos like', b.findNext)}${para('Hooks', b.hookStyle)}${para('Captions', b.captionStyle)}${para('How sure is this', b.confidence)}</details>`
+    + `<p class="mut">Learned from ${D.playbookNotes} reels, ${ago(D.playbookAt)} ago. Used for your daily picks, Ask AI, hooks and captions.</p>`;
 }
 function render() {
-  $('an').disabled = Boolean(D.analyzing); $('anS').textContent = analysisLine();
+  const running = Boolean(D.backfill);
+  $('an').textContent = running ? 'Stop' : D.toWatch ? `Analyze all reels (${D.toWatch})` : 'All reels analyzed';
+  $('an').className = running ? 'sec' : ''; $('an').disabled = !running && (!D.toWatch || Boolean(D.analyzing));
+  $('anS').textContent = analysisLine();
+  $('pb').classList.toggle('hidden', !D.playbook); if (D.playbook) $('pbT').innerHTML = playbookHtml(D.playbook);
   $('accs').innerHTML = D.accounts.map((a) => `<div><b>@${esc(a.username)}</b> <span class="mut">${n(a.followers)} followers, usual reel ${n(a.usual)} views</span></div>`).join('');
   $('when').textContent = D.refreshing ? 'Updating now...' : D.lastRefresh ? `Updated ${ago(D.lastRefresh)} ago` : 'Not updated yet';
   if (D.lastError) say(D.lastError, 'err');
@@ -144,8 +159,12 @@ async function poll() {
   clearTimeout(timer);
   if (D.refreshing || D.analyzing) timer = setTimeout(() => poll().catch((e) => say(e.message, 'err')), 5000);
 }
-const startAi = async (id) => { const r = await api('analyze', id ? { id } : {}); say(r.started ? '' : 'Already analyzing, give it a moment'); await poll(); };
-$('an').onclick = act(() => startAi(''));
+const startAi = async (id) => { const r = await api('analyze', { id }); say(r.started ? '' : 'Already analyzing, give it a moment'); await poll(); };
+$('an').onclick = act(async () => {
+  if (D.backfill) { await api('analyze-all', { stop: true }); say('Stopping after the current reel'); return poll(); }
+  if (!confirm(`Let the AI watch ${D.toWatch} reels now?\n\nUses about $${Math.max(0.01, D.toWatch * 0.01).toFixed(2)} of your Gemini credits at most, and takes roughly ${Math.max(1, Math.ceil(D.toWatch / 2))} minutes. You can close the page.`)) return;
+  await api('analyze-all', {}); say(''); await poll();
+});
 $('list').addEventListener('click', act(async (e) => {
   const { ai, notes: id } = e.target.dataset;
   if (ai) return startAi(ai);

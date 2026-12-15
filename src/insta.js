@@ -10,7 +10,8 @@ import { randomBytes, createHmac } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { db } from './db.js';
 import { notify } from './alerts.js';
-import { analyzeBatch, analyzeCaption, freeSummary, scoreReel, selectForAuto, MAX_VISION_PER_RUN } from './insta-analyze.js';
+import { analyzeBatch, analyzeCaption, freeSummary, needsNotes, scoreReel, MATURE_DAYS, MAX_VISION_PER_RUN } from './insta-analyze.js';
+import { buildPlaybook, playbookText } from './playbook.js';
 
 const APP_ID = () => (process.env.META_APP_ID || '').trim();
 const APP_SECRET = () => (process.env.META_APP_SECRET || '').trim();
@@ -21,10 +22,15 @@ const BUCKET = 'insta-private', STATE_FILE = 'state.json';
 const LOCAL_FILE = process.env.INSTA_STATE_FILE || '';      // tests only: keep state on disk
 const HOUR = 3600_000, DAY = 24 * HOUR;
 const REFRESH_MS = 3 * HOUR, MAX_REELS = 300, MAX_POINTS = 40;
-const AUTO_MS = 6 * HOUR, AUTO_VISION = Math.min(4, MAX_VISION_PER_RUN);   // background AI notes: small batches
+const AUTO_MS = 6 * HOUR;   // how often reels that turned 7 days old get their AI notes
 
 // ---------------------------------------------------------------- state
-const blank = () => ({ auth: null, accounts: [], reels: {}, lastRefresh: 0, lastError: '', warned: '', lastAuto: 0, lastAnalysis: null });
+const blank = () => ({ auth: null, accounts: [], reels: {}, lastRefresh: 0, lastError: '', warned: '', lastAuto: 0, lastAnalysis: null,
+  backfill: null,                  // { startedAt, total, pausedUntil } while "Analyze all reels" is not finished
+  playbook: null, playbookAt: 0, playbookNotes: 0,   // what works for this account, see playbook.js
+  watch: [], found: [], blocked: [],   // creators the finder watches: yours, discovered, and never again (finder.js)
+  trends: '', trendsAt: 0, exploredAt: 0,
+  made: [] });                     // captions this app wrote, to recognize the reel once it is posted
 let S = blank();
 let loading = null, loaded = false;
 
@@ -185,7 +191,7 @@ async function doRefresh() {
       const me = await graph(acc.id, { fields: 'username,followers_count' }, acc.token);
       acc.username = me.username || acc.username; acc.followers = me.followers_count ?? acc.followers;
       let after = '', list = [];
-      for (let p = 0; p < 2; p++) {
+      for (let p = 0; p < MAX_REELS / 50; p++) {
         const r = await graph(`${acc.id}/media`, {
           fields: 'id,caption,media_product_type,permalink,thumbnail_url,timestamp', limit: 50, ...(after ? { after } : {}),
         }, acc.token);
@@ -200,6 +206,9 @@ async function doRefresh() {
         const r = S.reels[m.id] = { label: '', points: [], stats: {}, at: 0, ...old,
           id: m.id, account: acc.id, caption: String(m.caption || '').slice(0, 300), url: m.permalink,
           thumb: m.thumbnail_url || '', posted: Date.parse(m.timestamp) || now };
+        // A reel posted with one of our captions gets its audience label and hook by itself.
+        const made = !old && S.made.find((x) => captionKey(m.caption).startsWith(x.key));
+        if (made) { r.label = made.audience; r.hook = made.hook; r.twist = made.twist; }
         // new reels every time, older ones once a day
         if (now - r.posted < 14 * DAY || now - r.at > DAY) due.push(r);
       }
@@ -279,23 +288,86 @@ async function videoUrl(reel) {
   const acc = S.accounts.find((a) => a.id === reel.account);
   return acc ? (await graph(reel.id, { fields: 'media_url' }, acc.token)).media_url || '' : '';
 }
-async function analyze(reels, { maxVision, force = false, auto = false, id = '' } = {}) {
-  if (analyzing) return;
-  analyzing = { startedAt: Date.now(), id };
+async function analyze(reels, { auto = false, all = false, id = '' } = {}) {
+  if (analyzing) return null;
+  analyzing = { startedAt: Date.now(), id, all, done: 0, total: reels.length };
   let result;
   try {
-    result = await analyzeBatch(reels, usualViews(), { maxVision, force, videoUrl,
+    result = await analyzeBatch(reels, usualViews(), { videoUrl, shouldStop: () => all && !S.backfill,
       // Look the reel up again: a stats refresh may have replaced the object in the meantime.
-      onResult: async (reelId, analysis, usedVision) => {
+      onResult: async (reelId, analysis) => {
+        if (analyzing) analyzing.done++;
         if (!S.reels[reelId]) return;
         S.reels[reelId].analysis = analysis;
-        if (usedVision) await save().catch((e) => console.warn(`[insta] ${e.message}`));
+        await save().catch((e) => console.warn(`[insta] ${e.message}`));
       } });
   } catch (e) { result = { vision: 0, errors: 1, lastError: e.message.slice(0, 260) }; }
   finally { analyzing = null; }
-  S.lastAnalysis = { at: Date.now(), auto, id, ...result };
+  S.lastAnalysis = { at: Date.now(), auto, all, id, ...result };
+  await save();
+  if (result.vision && !result.quotaHit) await updatePlaybook().catch((e) => console.warn(`[insta] playbook: ${e.message}`));
+  return result;
+}
+// "Analyze all reels". Saved in the state file, so it picks up where it stopped after a restart.
+async function runBackfill() {
+  if (!S.backfill || analyzing || S.backfill.pausedUntil > Date.now()) return;
+  const result = await analyze(needsNotes(Object.values(S.reels), 0), { all: true });
+  if (!S.backfill || !result) return;
+  if (result.quotaHit) S.backfill.pausedUntil = Date.now() + AUTO_MS; else S.backfill = null;
   await save();
 }
+
+// The playbook is rewritten once 3 more reels have notes.
+let playbookBusy = null;
+function updatePlaybook() {
+  if (!playbookBusy) playbookBusy = doPlaybook().finally(() => { playbookBusy = null; });
+  return playbookBusy;
+}
+async function doPlaybook() {
+  const usual = usualViews(), now = Date.now();
+  let rows = Object.values(S.reels).filter((r) => r.analysis?.vision && r.stats.views != null && now - r.posted > 2 * DAY)
+    .map((r) => ({ r, m: scoreReel(r, usual[r.account]) })).sort((a, b) => b.m.score - a.m.score);
+  const count = rows.length;
+  if (count < 3 || (S.playbook && count - S.playbookNotes < 3)) return;
+  if (count > 60) rows = [...rows.slice(0, 35), ...rows.slice(-25)];      // the best and the worst teach the most
+  S.playbook = await buildPlaybook(rows.map(({ r, m }) => {
+    const v = r.analysis.vision;
+    return { timesUsual: m.times, tier: m.tier, views: r.stats.views, saveSharePct: m.saveShare, watchSec: r.stats.watchMs ? +(r.stats.watchMs / 1000).toFixed(1) : undefined,
+      skipPct: r.stats.skip, audience: r.label || undefined, twist: r.twist || undefined, hookText: String(r.hook || v.onScreenText || '').slice(0, 100), caption: r.caption.slice(0, 140),
+      video: String(v.story || '').slice(0, 180), worked: (v.strengths || []).slice(0, 3), failed: (v.weaknesses || []).slice(0, 3) };
+  }));
+  S.playbookAt = now; S.playbookNotes = count;
+  await save();
+}
+
+// ---------------------------------------------------------------- shared with the finder and the caption writer
+const captionKey = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 80);
+/** Remember captions we wrote: [{ audience, hook, caption, twist }]. Never throws, it is only a nice extra. */
+export async function rememberPosts(items) {
+  try {
+    const add = items.map((i) => ({ key: captionKey(i.caption), audience: String(i.audience || '').slice(0, 40), hook: String(i.hook || '').slice(0, 90), twist: String(i.twist || '').slice(0, 300) })).filter((i) => i.key.length >= 12);
+    if (!add.length) return;
+    await load();
+    S.made = [...add, ...S.made.filter((x) => !add.some((a) => a.key === x.key))].slice(0, 400);
+    await save();
+  } catch (e) { console.warn(`[insta] ${e.message}`); }
+}
+/** What works for this account, as text for another prompt. Empty when unknown. */
+export async function accountGuide() {
+  try { await load(); return playbookText(S.playbook); } catch { return ''; }
+}
+export const tracker = {
+  ready: load, save, graph, state: () => S, account: () => S.accounts[0] || null,
+  videoUrl: (id) => (S.reels[id] ? videoUrl(S.reels[id]) : ''),
+  ownWinners() {
+    const usual = usualViews(), now = Date.now(), name = Object.fromEntries(S.accounts.map((a) => [a.id, a.username]));
+    return Object.values(S.reels).filter((r) => name[r.account] && r.stats.views != null && now - r.posted > 14 * DAY)
+      .map((r) => ({ r, m: scoreReel(r, usual[r.account]) })).filter((x) => x.m.tier === 'top').sort((a, b) => b.m.score - a.m.score)
+      .map(({ r, m }) => ({ own: true, url: r.url, platform: 'instagram', creator: name[r.account], caption: r.caption, thumb: r.thumb, posted: r.posted, by: 'views',
+        usual: usual[r.account], times: m.times, views: r.stats.views, likes: r.stats.likes ?? null, comments: r.stats.comments ?? null, shares: r.stats.shares ?? null,
+        followers: null, ref: { kind: 'own', mediaId: r.id } }));
+  },
+};
 
 // ---------------------------------------------------------------- routes
 export function mountInsta(app) {
@@ -305,7 +377,8 @@ export function mountInsta(app) {
   };
   app.get('/api/insta/state', wrap(async (req, res) => {
     res.json({ configured: Boolean(APP_ID() && APP_SECRET()), connected: S.accounts.length > 0, redirectUri: redirectUri(req),
-      lastRefresh: S.lastRefresh, lastError: S.lastError, refreshing: Boolean(refreshing), analyzing, lastAnalysis: S.lastAnalysis, ...view() });
+      lastRefresh: S.lastRefresh, lastError: S.lastError, refreshing: Boolean(refreshing), analyzing, lastAnalysis: S.lastAnalysis, backfill: S.backfill, toWatch: needsNotes(Object.values(S.reels), 0).length,
+      matureDays: MATURE_DAYS, playbook: S.playbook, playbookAt: S.playbookAt, playbookNotes: S.playbookNotes, ...view() });
   }));
   const findReel = (id) => (Object.hasOwn(S.reels, String(id)) ? S.reels[String(id)] : null);
   // AI notes for one reel, only sent when opened so the list stays small.
@@ -314,15 +387,26 @@ export function mountInsta(app) {
     if (!v) return res.status(404).json({ error: 'no AI notes for this reel yet' });
     res.json(v);
   }));
-  // { } = best reels first. { id } = that one reel, even if it did badly. Runs in the background.
+  // Watch one reel now, whatever its score. Runs in the background.
   app.post('/api/insta/analyze', wrap(async (req, res) => {
     if (!S.accounts.length) return res.status(400).json({ error: 'connect Instagram first' });
+    const one = findReel(req.body?.id);
+    if (!one) return res.status(404).json({ error: 'reel not found' });
+    if (one.stats.views == null) return res.status(400).json({ error: 'this reel has no stats yet' });
     if (analyzing) return res.json({ started: false });
-    const id = req.body?.id ? String(req.body.id) : '';
-    const one = id ? findReel(id) : null;
-    if (id && !one) return res.status(404).json({ error: 'reel not found' });
-    if (one && one.stats.views == null) return res.status(400).json({ error: 'this reel has no stats yet' });
-    analyze(one ? [one] : Object.values(S.reels), one ? { id, force: true, maxVision: 1 } : {}).catch((e) => console.warn(`[insta] analyze: ${e.message}`));
+    analyze([one], { id: one.id }).catch((e) => console.warn(`[insta] analyze: ${e.message}`));
+    res.json({ started: true });
+  }));
+  // Watch every reel that has no AI notes yet. { stop: true } ends it after the current reel.
+  app.post('/api/insta/analyze-all', wrap(async (req, res) => {
+    if (req.body?.stop) { S.backfill = null; await save(); return res.json({ started: false }); }
+    if (!S.accounts.length) return res.status(400).json({ error: 'connect Instagram first' });
+    if (!MAX_VISION_PER_RUN) return res.status(400).json({ error: 'AI notes are turned off (INSTA_VISION_BATCH is 0 in Railway)' });
+    const total = needsNotes(Object.values(S.reels), 0).length;
+    if (!total) return res.json({ started: false });
+    S.backfill = { startedAt: Date.now(), total };
+    await save();
+    runBackfill().catch((e) => console.warn(`[insta] analyze all: ${e.message}`));
     res.json({ started: true });
   }));
   // Password-protected: only someone with the dashboard password can start a connection.
@@ -376,10 +460,12 @@ export function mountInsta(app) {
     const tick = async () => {
       await load();
       if (S.accounts.length && Date.now() - S.lastRefresh > REFRESH_MS) await refresh();
-      if (S.accounts.length && !analyzing && Date.now() - S.lastAuto > AUTO_MS) {
+      if (!S.accounts.length || analyzing || !MAX_VISION_PER_RUN) return;
+      if (S.backfill) return runBackfill();
+      if (Date.now() - S.lastAuto > AUTO_MS) {
         S.lastAuto = Date.now();
-        const ready = selectForAuto(Object.values(S.reels));
-        if (ready.length) await analyze(ready, { auto: true, maxVision: AUTO_VISION });
+        const ready = needsNotes(Object.values(S.reels)).slice(0, MAX_VISION_PER_RUN);
+        if (ready.length) await analyze(ready, { auto: true });
       }
     };
     setInterval(() => tick().catch((e) => console.warn(`[insta] ${e.message}`)), 10 * 60_000).unref();

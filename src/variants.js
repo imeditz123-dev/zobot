@@ -22,6 +22,7 @@ import { core } from './recreate.js';
 import { run, FFMPEG } from './bin.js';
 import { cleanFile } from './clean.js';
 import { noteGemini } from './alerts.js';
+import { accountGuide, rememberPosts } from './insta.js';
 
 const { jobs, files, makeJob, logLine, registerFile, fileUrl, probe, getEncoderArgs, WORK_ROOT } = core;
 const VISION_MODEL = process.env.VARIANT_VISION_MODEL || 'gemini-2.5-flash';
@@ -171,7 +172,8 @@ export async function writeCopy(V, dir, audiences, count, { notes = '', avoid = 
   const ask = audiences.length
     ? `Write exactly ${audiences.length} variants, one per audience, in this order: ${audiences.map((a) => `"${a}"`).join(', ')}.`
     : `Choose ${count} different audiences yourself and write one variant for each.`;
-  const parts = [{ text: `${ask}${notes ? `\nCreator notes: ${notes}` : ''}${avoid.length ? `\nAlready used hooks (write new ones): ${avoid.join(' | ')}` : ''}\nFrames (start, middle, end):` }];
+  const guide = await accountGuide();
+  const parts = [{ text: `${ask}${guide ? `\n${guide}\nLet this guide tone and angle, but still follow every rule and keep each audience clearly different.` : ''}${notes ? `\nCreator notes: ${notes}` : ''}${avoid.length ? `\nAlready used hooks (write new ones): ${avoid.join(' | ')}` : ''}\nFrames (start, middle, end):` }];
   for (const f of await frames(V, dir)) parts.push({ inlineData: { mimeType: 'image/jpeg', data: (await readFile(f)).toString('base64') } });
   let lastErr;
   for (const name of [...new Set([VISION_MODEL, 'gemini-2.5-flash', 'gemini-2.5-flash-lite'])]) {
@@ -211,6 +213,7 @@ async function renderVariant(job, req, it) {
 }
 
 function newItems(T, list, hookOn, style) {
+  if (style !== 'tt') rememberPosts(list.map((c) => ({ ...c, twist: T.twist })));          // so the Reel tracker can label the reel once it is posted
   return list.map((c) => {
     const n = ++T.counter;
     return { n, code: `${T.code}-${n}`, audience: String(c.audience || '').slice(0, 40), hook: String(c.hook || '').slice(0, 90),
@@ -336,6 +339,7 @@ export function mountVariants(app) {
     if (req.body?.hook != null) it.hook = String(req.body.hook).slice(0, 90);
     if (req.body?.caption != null) it.caption = String(req.body.caption).slice(0, 200);
     if (req.body?.hookOn != null) it.hookOn = Boolean(req.body.hookOn);
+    if (it.style !== 'tt') rememberPosts([{ ...it, twist: T.twist }]);
     it.status = 'queued'; it.error = null;
     T.busy = true; T.step = 'rendering';
     res.json(publicState(job));
@@ -349,10 +353,10 @@ export function mountVariants(app) {
 
 // ---- Daily drops: the same audiences, once styled for Instagram and once for TikTok ----
 // Returns { ig: [items], tt: [items] } once everything is rendered (job.variants holds the state).
-export async function buildPlatformCopies(job, req, srcPath, audiences, notes = '') {
+export async function buildPlatformCopies(job, req, srcPath, audiences, notes = '', twist = '') {
   const info = await probe(srcPath);
   job.variants = { code: randomBytes(2).toString('hex').toUpperCase(), busy: true, step: 'writing hooks', error: null, summary: '',
-    src: { path: srcPath, ...info }, srcUrl: fileUrl(req, registerFile(srcPath, job.id)), items: [], counter: 0, notes };
+    src: { path: srcPath, ...info }, srcUrl: fileUrl(req, registerFile(srcPath, job.id)), items: [], counter: 0, notes, twist };
   const T = job.variants;
   const out = {};
   for (const platform of ['ig', 'tt']) {

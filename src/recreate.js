@@ -19,7 +19,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
@@ -319,13 +319,30 @@ async function downloadWithCobalt(job, url) {
   return path;
 }
 
-async function processDownload(job, url) {
+// Save a plain video link to disk (used for the files Meta hands out).
+async function downloadLink(url, path, maxBytes = 80 * 1024 * 1024) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(120000) });
+  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+  let bytes = 0;
+  const limit = new Transform({ transform(chunk, _enc, cb) { bytes += chunk.length; cb(bytes > maxBytes ? new Error('video is too big') : null, chunk); } });
+  await pipeline(Readable.fromWeb(res.body), limit, createWriteStream(path));
+  if (!(await stat(path)).size) throw new Error('empty file');
+  return path;
+}
+
+// direct: optional async function that returns a direct video link to try before the downloaders.
+async function processDownload(job, url, { direct } = {}) {
   try {
     await mkdir(job.dir, { recursive: true });
     job.status = 'downloading';
     logLine(job, 'downloading…');
     // Try each downloader in turn: yt-dlp, then TikWM (TikTok only), then cobalt (if set up).
     const attempts = [['yt-dlp', downloadWithYtDlp]];
+    if (direct) attempts.unshift(['Meta', async () => {
+      const link = await direct();
+      if (!link) throw new Error('no video file for this reel (often licensed music)');
+      return downloadLink(link, join(job.dir, 'src.mp4'));
+    }]);
     if (isTikTok(url)) attempts.push(['TikWM', downloadWithTikwm]);
     if (process.env.COBALT_API_URL) attempts.push(['cobalt', downloadWithCobalt]);
     let path = null;
@@ -492,6 +509,7 @@ outfit only from the source the BASE names (when it stays as in Video 1, never d
 worn in the reference Images). Improve it only by adding a few
 concrete words from what you actually see, e.g. the woman's hair colour and length from the Image,
 what she is doing in Video 1 (dancing, walking toward the camera, posing in a mirror) and the setting.
+When the BASE asks to erase on-screen text and emojis, keep that sentence word for word and never describe or quote that text.
 One image may show several things (e.g. face + outfit); use it for each. An image marked "body shape
 only" supplies ONLY body shape and proportions (bust, waist, hips, butt); describe that figure briefly
 and take nothing else from it. Images marked "breast size", "butt size", "upper body" or "lower body"
@@ -516,6 +534,7 @@ says the outfit comes from (when it stays as in Image 1, describe Image 1's outf
 the model's reference images). Improve it only by adding a
 few concrete words from what you actually see: the woman's hair colour and length, her pose in Image 1
 (e.g. sitting on a bed, mirror selfie, leaning on a car), the outfit and the setting.
+When the BASE asks to erase on-screen text and emojis, keep that sentence word for word and never describe or quote that text.
 One image may show several things (e.g. face + outfit); use it for each. An image marked "body shape
 only" supplies ONLY body shape and proportions (bust, waist, hips, butt); describe that figure briefly
 and take nothing else from it. Images marked "breast size", "butt size", "upper body" or "lower body"
@@ -658,7 +677,7 @@ setInterval(async () => {
 // ================================================================ routes
 export const _forTests = { makeJob, finishGen };
 // Shared with the TikTok Shop section (src/shop.js): same jobs, downloader, file serving and cleaner.
-export const core = { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe, getCookiesPath,
+export const core = { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe, getCookiesPath, downloadLink,
   getEncoderArgs, processDownload, finishGen, WORK_ROOT, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, PRICE_PER_SEC };
 
 export function mountRecreate(app) {

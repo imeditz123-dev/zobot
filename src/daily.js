@@ -1,8 +1,8 @@
-// Daily drops: every day the morning scout (a scheduled Claude task on your PC) posts up to 10
-// rising reels + fresh outfit images here. At 12:00 PM Central you get a push with today's picks.
-// Tap "Make it" on up to 3 and each one runs by itself:
-//   download -> safety + "is there a guy?" check (Gemini) -> trim to 15 s -> Wan 3.0 with your locked
-//   references (face, top, lower body, guy) and today's outfit -> audience copies for Instagram and
+// Daily drops: every day the finder (finder.js) adds 3 rising reels from the creators you watch, chosen
+// with your playbook. At 12:00 PM Central you get a push with today's picks. You can also ask for a reel
+// in your own words, or paste a link. Nothing paid runs until you tap "Make it"; then it runs by itself:
+//   download -> trim to 15 s -> safety check and twist plan (twist.js) -> you approve or edit the twist ->
+//   Wan 3.0 with your locked references (face, top, lower body, guy), today's outfit and the twist -> audience copies for Instagram and
 //   TikTok (different hooks, captions, hashtags and text style) -> one zip "folder" per platform.
 //
 // Egress: picks + outfits are a tiny JSON file in Supabase Storage (written when it changes, read once
@@ -13,21 +13,24 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
-import { config } from './config.js';
 import { db } from './db.js';
 import { core } from './recreate.js';
 import { wavespeedRun } from './reels.js';
 import { run, FFMPEG } from './bin.js';
-import { notify, noteGemini } from './alerts.js';
+import { notify } from './alerts.js';
+import { accountGuide, tracker } from './insta.js';
+import { planTwist, cleanTwist, twistText } from './twist.js';
 import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js';
+import { addCreators, removeCreator, listCreators, suggest, explore, directLink } from './finder.js';
 
 const { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, probe, getEncoderArgs, processDownload,
   finishGen, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, PRICE_PER_SEC, WORK_ROOT } = core;
 
 const TZ = process.env.DAILY_TZ || 'America/Chicago';
 const PUSH_AT = process.env.DAILY_PUSH_AT || '12:00';
-const MAX_PICKS = 10, MAX_MAKES = 3;
+const MAX_PICKS = 10, MAX_MAKES = 3, DAILY_PICKS = 3;
+const FIND_AT = addMinutes(PUSH_AT, -30);
+const LOCAL_FILE = process.env.DAILY_STATE_FILE || '';      // tests only: keep state on disk
 const BUCKET = 'ref-library', STATE_FILE = 'daily/state.json';
 // Locked references: library photo names (from the file name, e.g. face__id__img-9039.jpg -> "img 9039")
 const PINS = {
@@ -48,14 +51,15 @@ const GUY_LOOKS = [
 // ---------------------------------------------------------------- state
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const nowHM = () => new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
-let S = { date: today(), picks: [], outfits: [], notified: '', usedOutfits: [] };
+// seen = links already suggested, so the daily finder never repeats itself. done = links already made.
+let S = { date: today(), picks: [], outfits: [], notified: '', usedOutfits: [], seen: [], done: [], twists: [], foundOn: '', findNote: '' };
 const drops = new Map();   // dropId -> drop (temp, like every other result)
-let loaded = false;
+let loading = null;      // shared, so nobody can save before the saved state has arrived
 
-async function loadState() {
-  if (loaded) return;
-  loaded = true;
+const loadState = () => (loading ||= readState());
+async function readState() {
   try {
+    if (LOCAL_FILE) { S = { ...S, ...JSON.parse(await readFile(LOCAL_FILE, 'utf8')) }; return; }
     const { data } = await db.storage.from(BUCKET).download(STATE_FILE);
     if (data) S = { ...S, ...JSON.parse(await data.text()) };
   } catch { /* first run */ }
@@ -65,13 +69,42 @@ function saveState() {
   clearTimeout(saveT);
   saveT = setTimeout(async () => {
     try {
+      if (LOCAL_FILE) return await writeFile(LOCAL_FILE, JSON.stringify(S));
       await db.storage.from(BUCKET).upload(STATE_FILE, Buffer.from(JSON.stringify(S)), { contentType: 'application/json', upsert: true, cacheControl: '0' });
     } catch (e) { console.warn(`[daily] could not save state: ${e.message}`); }
   }, 1500);
 }
 function rollDay() {
   const d = today();
-  if (S.date !== d) { S.date = d; S.picks = []; S.outfits = []; saveState(); }
+  if (S.date !== d) { S.date = d; S.picks = []; S.outfits = []; S.findNote = ''; saveState(); }
+}
+
+// ---------------------------------------------------------------- finding picks
+// Returns the picks for these videos, whether they are new or were already on today's list.
+function addPicks(list, source) {
+  const out = list.map((p) => {
+    const c = cleanPick({ ...p, source });
+    if (!c) return null;
+    const there = S.picks.find((x) => x.url === c.url);
+    if (there) return there;
+    const pick = { ...c, ref: p.ref || null, isNew: Boolean(p.isNew), concept: String(p.concept || '').slice(0, 120), twist: String(p.twist || '').slice(0, 400), hook: String(p.hook || '').slice(0, 90), caption: String(p.caption || '').slice(0, 200) };
+    S.picks.push(pick);
+    return pick;
+  }).filter(Boolean);
+  S.picks = S.picks.slice(-MAX_PICKS * 2);
+  S.seen = [...new Set([...S.seen, ...out.map((p) => p.url)])].slice(-600);
+  saveState();
+  return out;
+}
+let finding = null, findTry = 0;
+function findPicks() {
+  if (!finding) finding = (async () => {
+    const r = await suggest({ message: `Find today's ${DAILY_PICKS} best concepts for her, each a different kind of idea with its own twist. Offer up to ${DAILY_PICKS + 3}, best first, as long as there are safe candidates at 1.5x usual or more.`,
+      max: DAILY_PICKS, mix: true, skip: new Set([...S.seen, ...S.done, ...S.picks.map((p) => p.url)]) });
+    addPicks(r.picks, 'finder');
+    S.findNote = r.reply; saveState();
+  })().finally(() => { finding = null; });
+  return finding;
 }
 
 // ---------------------------------------------------------------- 12:00 push
@@ -83,13 +116,18 @@ async function tick() {
   await loadState();
   rollDay();
   const hm = nowHM();
+  if (hm >= FIND_AT && S.foundOn !== S.date && !finding && Date.now() - findTry > 10 * 60_000) {
+    findTry = Date.now();
+    findPicks().then(() => { S.foundOn = S.date; saveState(); })
+      .catch((e) => { S.findNote = `The finder did not work: ${e.message}`; console.warn(`[daily] finder: ${e.message}`); });
+  }
   if (hm < PUSH_AT || S.notified === S.date) return;
   if (S.picks.length) {
     S.notified = S.date; saveState();
     await notify(`🔥 ${S.picks.length} picks ready`, `Today's rising reels are in. Tap to pick up to ${MAX_MAKES} to make.`, { priority: 'high', tags: 'fire', click: publicLink() });
   } else if (hm >= addMinutes(PUSH_AT, 45)) {
     S.notified = S.date; saveState();
-    await notify('No picks today', 'The morning scout did not post anything (PC off or Claude closed?). You can still paste links on the Daily page.', { priority: 'default', tags: 'warning', click: publicLink() });
+    await notify('No picks today', `${S.findNote || 'Nothing stood out.'} Add more creators to watch, or ask the AI on the Daily page.`.slice(0, 400), { priority: 'default', tags: 'warning', click: publicLink() });
   }
 }
 function addMinutes(hm, m) { const [h, mm] = hm.split(':').map(Number); const t = h * 60 + mm + m; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; }
@@ -106,55 +144,23 @@ async function pinned() {
   return { ...out, outfitUpper: pick(dailyUpper), outfitLower: pick(dailyLower) };
 }
 
-// ---------------------------------------------------------------- Gemini check of the source
-const CHECK_SYSTEM = `You check short social videos before an adult creator recreates them with her AI model.
-Look at the frames and answer as JSON:
-- unsafe: true if anyone who could be under 18 appears, or it is set in a school, or school uniforms /
-  students are shown. When unsure about age, say true.
-- unsafeReason: short reason when unsafe.
-- hasGuy: true if a man appears as a main or important person (not a tiny background figure).
-- womanMain: true if a woman is the main person.
-- summary: one sentence on what happens and why it grabs attention.`;
-const CHECK_SCHEMA = { type: 'object', properties: {
-  unsafe: { type: 'boolean' }, unsafeReason: { type: 'string' }, hasGuy: { type: 'boolean' }, womanMain: { type: 'boolean' }, summary: { type: 'string' },
-}, required: ['unsafe', 'hasGuy', 'womanMain', 'summary'] };
-
-async function checkSource(clip, dir) {
-  const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
-  const safetySettings = [HarmCategory.HARM_CATEGORY_HARASSMENT, HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-    HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT]
-    .map((category) => ({ category, threshold: HarmBlockThreshold.BLOCK_NONE }));
-  const parts = [{ text: 'Frames from the video (start, middle, end):' }];
-  for (const [i, f] of [0.1, 0.5, 0.9].entries()) {
-    const p = join(dir, `chk_${i}.jpg`);
-    await run(FFMPEG, ['-y', '-ss', (clip.dur * f).toFixed(2), '-i', clip.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', p], { timeoutMs: 30000 });
-    parts.push({ inlineData: { mimeType: 'image/jpeg', data: (await readFile(p)).toString('base64') } });
-  }
-  let lastErr;
-  for (const name of ['gemini-2.5-flash', 'gemini-2.5-flash-lite']) {
-    try {
-      const model = genAI.getGenerativeModel({ model: name, systemInstruction: CHECK_SYSTEM, safetySettings,
-        generationConfig: { responseMimeType: 'application/json', responseSchema: CHECK_SCHEMA } });
-      const res = await model.generateContent({ contents: [{ role: 'user', parts }] });
-      noteGemini(true);
-      return JSON.parse(res.response.text());
-    } catch (e) { lastErr = e; if (/402|prepayment|depleted/i.test(e.message)) { noteGemini(false); break; } }
-  }
-  throw new Error(`video check failed: ${String(lastErr?.message || lastErr).slice(0, 160)}`);
-}
-
 // ---------------------------------------------------------------- the Wan prompt
-export function dailyPrompt({ hasGuy, upperIsDaily, lowerIsDaily, guyLook, hasLower, hasGuyRef }) {
+// Same sentence as CLEAN_LINE in public/recreate.html.
+const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish.';
+export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuyRef, removeText }) {
   const s = [];
   s.push('Replace the woman in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.');
   s.push('She wears the exact top from Image 2, with the same fit, the same amount of cleavage and the same tan skin as in Image 2. Give her the exact breast size of the woman in Image 2.');
-  if (hasLower) s.push(lowerIsDaily
+  if (twist.lower) s.push(`She wears ${twist.lower}.`);
+  if (hasLower) s.push(lowerIsDaily && !twist.lower
     ? 'She wears the exact bottoms from Image 3, and has the exact wide hips, thighs and butt of the woman in Image 3.'
     : 'Give her the exact wide hips, thighs and butt size of the woman in Image 3. Use Image 3 only for her lower body shape.');
-  if (hasGuy) s.push(hasGuyRef
-    ? `Replace the man in Video 1 with ${guyLook}. He has the body build and the noticeable bulge in his pants from Image ${hasLower ? 4 : 3}. Use Image ${hasLower ? 4 : 3} only for his body and pants.`
-    : `Replace the man in Video 1 with ${guyLook}.`);
-  s.push('Everyone does exactly the same movements, gestures, timing and facial expressions as in Video 1, with the same background, camera angle, camera movement and lighting.');
+  if (twist.guy) s.push(hasGuyRef
+    ? `Replace the man in Video 1 with ${twist.guy}. He has the noticeable bulge in his pants from Image ${hasLower ? 4 : 3}. Use Image ${hasLower ? 4 : 3} only for his pants. His body build, hair and clothes are as described here.`
+    : `Replace the man in Video 1 with ${twist.guy}.`);
+  if (twist.swap) s.push(`${twist.swap}.`);
+  s.push(`Everyone does exactly the same movements, gestures, timing and facial expressions as in Video 1, with the same ${twist.swap ? 'camera angle, camera movement and lighting. Everything else in the scene stays as in Video 1' : 'background, camera angle, camera movement and lighting'}.`);
+  if (removeText) s.push(REMOVE_TEXT);
   s.push('Realistic, natural skin texture, looks like a real phone video.');
   return s.join(' ');
 }
@@ -162,16 +168,23 @@ export function dailyPrompt({ hasGuy, upperIsDaily, lowerIsDaily, guyLook, hasLo
 // ---------------------------------------------------------------- one drop
 function dropState(d) {
   return { id: d.id, pickId: d.pickId, url: d.url, status: d.status, step: d.step, error: d.error, startedAt: d.startedAt,
-    summary: d.summary, hasGuy: d.hasGuy, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
+    summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, twistWhy: d.twistWhy, estimate: d.estimate, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
     items: (d.job?.variants?.items || []).map(({ look, ...it }) => it) };
 }
 
-async function makeDrop(d, req) {
-  const job = d.job;
-  const step = (t) => { d.step = t; logLine(job, `daily: ${t}`); };
+const stepper = (d) => (t) => { d.step = t; logLine(d.job, `daily: ${t}`); };
+function failDrop(d, e) {
+  d.status = 'error'; d.error = e.message.slice(0, 300);
+  d.job.variants.busy = false;
+  logLine(d.job, `daily failed: ${d.error}`);
+}
+
+// Part 1, free: get the video, check it and plan the twist.
+async function prepareDrop(d, req) {
+  const job = d.job, step = stepper(d);
   try {
     step('downloading');
-    await processDownload(job, d.url);
+    await processDownload(job, d.url, d.ref ? { direct: () => directLink(d.ref) } : {});
     if (job.status !== 'ready') throw new Error(job.error || 'download failed');
 
     step('trimming to 15 s');
@@ -182,27 +195,46 @@ async function makeDrop(d, req) {
       clip = { path: out, token: registerFile(out, job.id), ...(await probe(out)) };
     }
 
-    step('checking the video');
-    const chk = await checkSource(clip, job.dir);
-    d.summary = chk.summary; d.hasGuy = Boolean(chk.hasGuy);
+    step('checking the video and planning the twist');
+    const chk = await planTwist(clip, job.dir, { idea: d.idea, recent: S.twists.slice(-8), guide: await accountGuide(), trends: tracker.state().trends });
+    d.summary = chk.summary; d.hasGuy = chk.hasGuy; d.twistWhy = chk.why;
     if (chk.unsafe) throw new Error(`skipped: ${chk.unsafeReason || 'may show minors or a school setting'}`);
+    d.twist = chk.twist;
+    if (d.hasGuy && !d.twist.guy) d.twist.guy = GUY_LOOKS[Math.floor(Math.random() * GUY_LOOKS.length)];
+    d.clip = clip;
+    d.duration = Math.max(2, Math.min(15, Math.round(clip.dur)));
+    d.estimate = +(PRICE_PER_SEC[d.resolution] * d.duration).toFixed(2);
+    if (d.review) {
+      d.status = 'review'; step('waiting for your OK');
+      job.variants.busy = false;             // waits as long as the video is kept (6 h)
+      notify('🎭 Twist ready', `${d.summary} Check the twist, then tap Render.`, { priority: 'default', tags: 'performing_arts', click: publicLink() });
+      return;
+    }
+  } catch (e) { return failDrop(d, e); }
+  await renderDrop(d, req);
+}
 
+// Part 2, paid: render it with the twist, then make the copies and folders.
+async function renderDrop(d, req) {
+  const job = d.job, step = stepper(d), clip = d.clip;
+  try {
     step('loading your references');
     const P = await pinned();
     if (!P.face) throw new Error(`face photo "${PINS.face}" is not in your library`);
     const upper = P.outfitUpper || P.upper;
     if (!upper) throw new Error(`top photo "${PINS.upper}" is not in your library`);
     const lower = P.outfitLower || P.lower;
-    const refs = [P.face, upper, ...(lower ? [lower] : []), ...(d.hasGuy && P.guy ? [P.guy] : [])];
+    const refs = [P.face, upper, ...(lower ? [lower] : []), ...(d.twist.guy && P.guy ? [P.guy] : [])];
     d.outfit = upper.name;
     if (P.outfitUpper) { S.usedOutfits = [...S.usedOutfits.filter((f) => f !== upper.file), upper.file].slice(-300); saveState(); }
 
-    const guyLook = GUY_LOOKS[Math.floor(Math.random() * GUY_LOOKS.length)];
-    const prompt = dailyPrompt({ hasGuy: d.hasGuy, upperIsDaily: Boolean(P.outfitUpper), lowerIsDaily: Boolean(P.outfitLower),
-      guyLook, hasLower: Boolean(lower), hasGuyRef: Boolean(d.hasGuy && P.guy) });
-    const duration = Math.max(2, Math.min(15, Math.round(clip.dur)));
-    d.cost = +(PRICE_PER_SEC[d.resolution] * duration).toFixed(2);
+    const prompt = dailyPrompt({ upperIsDaily: Boolean(P.outfitUpper), lowerIsDaily: Boolean(P.outfitLower), twist: d.twist,
+      hasLower: Boolean(lower), hasGuyRef: Boolean(d.twist.guy && P.guy), removeText: d.removeText });
+    const duration = d.duration;
+    d.cost = d.estimate;
     d.prompt = prompt;
+    const said = twistText(d.twist);
+    if (said) { S.twists = [...S.twists, said].slice(-40); saveState(); }
 
     step(`rendering on Wan 3.0 (${duration}s, about $${d.cost})`);
     const rawUrl = await wavespeedRun(WAN_MODEL, {
@@ -219,7 +251,9 @@ async function makeDrop(d, req) {
     if (!base) throw new Error('the video finished but could not be saved on the server');
 
     step('making audience copies for Instagram and TikTok');
-    const set = await buildPlatformCopies(job, req, base, d.audiences, d.summary ? `Video: ${d.summary}` : '');
+    const set = await buildPlatformCopies(job, req, base, d.audiences,
+      [d.summary && `Original video: ${d.summary}`, said && `Changed in this version: ${said}`,
+        d.twist.story && `The text must tell this new story instead of the original one: ${d.twist.story}. Give every copy a clearly different take on it, and still keep each hook to 9 words at most`, d.hook && `Starting idea for the hook: ${d.hook}`, d.caption && `Starting idea for the caption: ${d.caption}`].filter(Boolean).join('. '), said);
 
     step('packing folders');
     const pack = async (platform, label) => {
@@ -240,10 +274,7 @@ async function makeDrop(d, req) {
     d.ttZip = await pack('tt', 'TikTok');
     d.status = 'done'; step('done');
     notify('✅ Drop ready', `${d.summary || 'Your video'}: Instagram + TikTok folders are ready.`, { priority: 'default', tags: 'white_check_mark', click: publicLink() });
-  } catch (e) {
-    d.status = 'error'; d.error = e.message.slice(0, 300);
-    logLine(job, `daily failed: ${d.error}`);
-  } finally {
+  } catch (e) { failDrop(d, e); } finally {
     if (job.variants) job.variants.busy = false;
   }
 }
@@ -252,7 +283,7 @@ async function makeDrop(d, req) {
 function cleanPick(p) {
   const url = String(p.url || '').trim().match(/https?:\/\/\S+/)?.[0];
   if (!url) return null;
-  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+  const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   return {
     id: randomBytes(4).toString('hex'), url, thumb: /^https:\/\//.test(p.thumb || '') ? String(p.thumb) : '',
     creator: String(p.creator || '').slice(0, 60), platform: /tiktok/i.test(url) ? 'tiktok' : /instagram/i.test(url) ? 'instagram' : 'other',
@@ -261,7 +292,7 @@ function cleanPick(p) {
     hasGuy: p.hasGuy == null ? null : Boolean(p.hasGuy), source: String(p.source || 'manual').slice(0, 20), addedAt: Date.now(),
   };
 }
-function publicPicks() { return { date: S.date, pushAt: PUSH_AT, tz: TZ, picks: S.picks, outfits: S.outfits.length, maxMakes: MAX_MAKES,
+function publicPicks() { return { date: S.date, pushAt: PUSH_AT, findAt: FIND_AT, tz: TZ, finding: Boolean(finding), findNote: S.findNote, picks: S.picks.map(({ ref, ...p }) => p), outfits: S.outfits.length, maxMakes: MAX_MAKES,
   drops: [...drops.values()].sort((a, b) => b.startedAt - a.startedAt).map(dropState), pins: PINS, audiences: DEFAULT_AUDIENCES }; }
 
 export function mountDaily(app) {
@@ -281,6 +312,32 @@ export function mountDaily(app) {
     saveState();
     res.json(publicPicks());
   });
+  const safe = (fn) => async (req, res) => { try { await fn(req, res); } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); } };
+
+  // Find today's picks right now instead of waiting for the daily run.
+  r.post('/find', safe(async (_req, res) => { await findPicks(); res.json(publicPicks()); }));
+
+  // Ask in your own words: { text, history: [{ me, ai }] }. Videos it suggests are added to today's picks.
+  r.post('/ask', safe(async (req, res) => {
+    const text = String(req.body?.text || '').trim().slice(0, 600);
+    if (!text) return res.status(400).json({ error: 'type what you are looking for' });
+    const link = text.match(/https?:\/\/\S+/)?.[0];
+    if (link) {
+      const [p] = addPicks([{ url: link }], 'ask');
+      return res.json({ reply: 'Got it, I added that video. Tap Make it when you want me to recreate it.', added: p ? [p.id] : [], today: publicPicks() });
+    }
+    const history = (Array.isArray(req.body?.history) ? req.body.history : []).slice(-5).map((h) => ({ me: String(h?.me || '').slice(0, 300), ai: String(h?.ai || '').slice(0, 400) }));
+    const ans = await suggest({ message: text, max: 5, skip: new Set(S.done), history });
+    const added = addPicks(ans.picks, 'ask');
+    res.json({ reply: ans.reply, added: added.map((p) => p.id), today: publicPicks() });
+  }));
+
+  // Search the web for new creators and trends right now.
+  r.post('/explore', safe(async (_req, res) => { const added = await explore(); res.json({ added, creators: await listCreators() }); }));
+  // Creators the finder watches: yours, and the ones it discovered (ai: true).
+  r.get('/creators', safe(async (_req, res) => res.json({ creators: await listCreators() })));
+  r.post('/creators', safe(async (req, res) => res.json({ creators: await addCreators(req.body?.text, req.body?.platform) })));
+  r.post('/creators/remove', safe(async (req, res) => res.json({ creators: await removeCreator({ platform: String(req.body?.platform), username: String(req.body?.username) }) })));
   r.post('/picks/remove', (req, res) => { S.picks = S.picks.filter((p) => p.id !== req.body?.id); saveState(); res.json(publicPicks()); });
 
   // Outfit images from the morning scout (ImageFX): { data: dataURL, kind: 'upper' | 'lower', name }
@@ -301,7 +358,7 @@ export function mountDaily(app) {
     } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); }
   });
 
-  // Green light: { pickId | url, audiences: [...], resolution }
+  // Green light: { pickId | url, audiences: [...], resolution, removeText, review, idea }
   r.post('/make', async (req, res) => {
     const b = req.body || {};
     const pick = S.picks.find((p) => p.id === b.pickId);
@@ -314,14 +371,32 @@ export function mountDaily(app) {
     job.kind = 'daily';
     job.variants = { busy: true, items: [] };   // keeps the cleanup loop away while it runs
     const audiences = (Array.isArray(b.audiences) ? b.audiences : []).map((a) => String(a).trim().slice(0, 40)).filter(Boolean).slice(0, 6);
-    const d = { id: randomBytes(5).toString('hex'), pickId: pick?.id || null, url, job, status: 'running', step: 'starting', error: null,
+    const d = { id: randomBytes(5).toString('hex'), pickId: pick?.id || null, ref: pick?.ref || null, hook: pick?.hook || '', caption: pick?.caption || '', removeText: b.removeText !== false, review: b.review !== false,
+      idea: String(b.idea || pick?.twist || '').slice(0, 400), url, job, status: 'running', step: 'starting', error: null,
       startedAt: Date.now(), resolution: ['480p', '720p', '1080p'].includes(b.resolution) ? b.resolution : '720p',
       audiences: audiences.length ? audiences : DEFAULT_AUDIENCES.slice(0, 4) };
     drops.set(d.id, d);
     if (pick) pick.madeAt = Date.now();
+    S.done = [...new Set([...S.done, url])].slice(-600);
     saveState();
     res.json(dropState(d));
-    makeDrop(d, req);
+    prepareDrop(d, req);
+  });
+  // You approved the twist: { id, twist: { guy, lower, swap, story } }. An empty field keeps the original. This is the paid step.
+  r.post('/render', (req, res) => {
+    const d = drops.get(req.body?.id);
+    if (!d || !existsSync(d.clip?.path || '')) return res.status(410).json({ error: 'this one expired, tap Make it again' });
+    if (d.status !== 'review') return res.status(409).json({ error: 'already started' });
+    if ([...drops.values()].filter((x) => x.status === 'running').length >= MAX_MAKES) return res.status(409).json({ error: `${MAX_MAKES} are already being made, wait for one to finish` });
+    if (req.body.twist) d.twist = cleanTwist(req.body.twist);
+    d.status = 'running'; d.step = 'starting'; d.job.variants.busy = true;
+    res.json(dropState(d));
+    renderDrop(d, req);
+  });
+  r.post('/drop/remove', (req, res) => {
+    const d = drops.get(req.body?.id);
+    if (d && d.status !== 'running') drops.delete(d.id);
+    res.json(publicPicks());
   });
 
   r.get('/drop/:id', (req, res) => {
