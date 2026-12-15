@@ -227,6 +227,7 @@ async function prepareDrop(d, req) {
     d.brain = guide ? brainInfo().reels : 0;
     const chk = await planTwist(clip, job.dir, { idea: [d.idea, d.hook && `Text idea: ${d.hook}`].filter(Boolean).join('. '), audiences: d.audiences, count: Math.max(MIN_TEXTS, d.audiences.length), recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
     setPlan(d, chk);
+    if (chk.unsafe) throw new Error(`skipped: ${chk.unsafeReason || 'may show minors or a school setting'}`);
     step('choosing your reference photos');
     await lockRefs(d);
     d.clip = clip;
