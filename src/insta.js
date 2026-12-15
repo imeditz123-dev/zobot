@@ -305,7 +305,7 @@ async function analyze(reels, { auto = false, all = false, id = '' } = {}) {
   finally { analyzing = null; }
   S.lastAnalysis = { at: Date.now(), auto, all, id, ...result };
   await save();
-  if (result.vision && !result.quotaHit) await updatePlaybook().catch((e) => console.warn(`[insta] playbook: ${e.message}`));
+  if (result.vision && !result.quotaHit) await updatePlaybook(all).catch((e) => console.warn(`[insta] playbook: ${e.message}`));
   return result;
 }
 // "Analyze all reels". Saved in the state file, so it picks up where it stopped after a restart.
@@ -319,22 +319,22 @@ async function runBackfill() {
 
 // The playbook is rewritten once 3 more reels have notes.
 let playbookBusy = null;
-function updatePlaybook() {
-  if (!playbookBusy) playbookBusy = doPlaybook().finally(() => { playbookBusy = null; });
+function updatePlaybook(force) {
+  if (!playbookBusy) playbookBusy = doPlaybook(force).finally(() => { playbookBusy = null; });
   return playbookBusy;
 }
-async function doPlaybook() {
+async function doPlaybook(force) {
   const usual = usualViews(), now = Date.now();
   let rows = Object.values(S.reels).filter((r) => r.analysis?.vision && r.stats.views != null && now - r.posted > 2 * DAY)
     .map((r) => ({ r, m: scoreReel(r, usual[r.account]) })).sort((a, b) => b.m.score - a.m.score);
   const count = rows.length;
-  if (count < 3 || (S.playbook && count - S.playbookNotes < 3)) return;
+  if (count < 3 || (!force && S.playbook && count - S.playbookNotes < 3)) return;
   if (count > 60) rows = [...rows.slice(0, 35), ...rows.slice(-25)];      // the best and the worst teach the most
   S.playbook = await buildPlaybook(rows.map(({ r, m }) => {
     const v = r.analysis.vision;
     return { timesUsual: m.times, tier: m.tier, views: r.stats.views, saveSharePct: m.saveShare, watchSec: r.stats.watchMs ? +(r.stats.watchMs / 1000).toFixed(1) : undefined,
       skipPct: r.stats.skip, audience: r.label || undefined, twist: r.twist || undefined, hookText: String(r.hook || v.onScreenText || '').slice(0, 100), caption: r.caption.slice(0, 140),
-      video: String(v.story || '').slice(0, 180), worked: (v.strengths || []).slice(0, 3), failed: (v.weaknesses || []).slice(0, 3) };
+      video: String(v.story || '').slice(0, 180), people: v.people ? v.people.slice(0, 160) : undefined, outfits: v.outfits ? v.outfits.slice(0, 180) : undefined, worked: (v.strengths || []).slice(0, 3), failed: (v.weaknesses || []).slice(0, 3) };
   }));
   S.playbookAt = now; S.playbookNotes = count;
   await save();
@@ -353,6 +353,8 @@ export async function rememberPosts(items) {
   } catch (e) { console.warn(`[insta] ${e.message}`); }
 }
 /** What works for this account, as text for another prompt. Empty when unknown. */
+/** For the page: how much the AI has learned so far. */
+export const brainInfo = () => ({ reels: S.playbook ? S.playbookNotes : 0, at: S.playbookAt || 0, full: Boolean(S.playbook?.outfits), running: Boolean(S.backfill), toWatch: needsNotes(Object.values(S.reels), 0).length });
 export async function accountGuide() {
   try { await load(); return playbookText(S.playbook); } catch { return ''; }
 }

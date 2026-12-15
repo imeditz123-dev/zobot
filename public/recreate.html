@@ -160,6 +160,7 @@
 <!-- ============ DAILY ============ -->
 <div class="card m-daily" id="dAsk">
   <div class="step">Ask AI <small>it knows your reels and your creators</small></div>
+  <div class="status" id="dBrain"></div>
   <div id="dChat" role="log" aria-live="polite"></div>
   <textarea id="dAskText" rows="2" style="margin-top:8px" maxlength="600" aria-label="Ask AI" placeholder="e.g. find me a new couple concept with a funny guy, or: give me 3 twists for my last reel"></textarea>
   <div class="row" style="margin-top:8px"><button class="grow" id="dAskGo">Ask</button></div>
@@ -182,7 +183,7 @@
   <label>Quality</label>
   <div class="chips" id="dResChips"></div>
   <label><input type="checkbox" id="dNoText" checked /> Remove all text, stickers, emojis and watermarks from the original</label>
-  <label><input type="checkbox" id="dReview" checked /> Let me check the twist before it renders</label>
+  <label><input type="checkbox" id="dReview" checked /> Let me read and change everything before it renders</label>
   <div class="status" id="dRefs"></div>
 </div>
 <div class="card m-daily" id="dCr">
@@ -1644,12 +1645,13 @@ $('dExplore').onclick = async () => {
 $('dReview').checked = store.get('daily_review', '1') === '1';
 $('dReview').onchange = () => store.set('daily_review', $('dReview').checked ? '1' : '0');
 // ---- the twist, editable before anything is paid for ----
-const TWIST = [['guy', 'The guy'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color or material for something in the scene (optional)'], ['story', 'New story for the text (added after the render)']];
+const TWIST = [['guy', 'The guy'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color for something already there (optional)'], ['story', 'What the text on screen is about']];
 const dEdit = {};   // what was typed per video, so a refresh never loses it
 const twistVal = (x, k) => dEdit[x.id]?.[k] ?? x.twist?.[k] ?? '';
 function twistHtml(x) {
-  return `${x.twistWhy ? `<div class="why">${esc(x.twistWhy)}</div>` : ''}${TWIST.filter(([k]) => k !== 'guy' || x.hasGuy).map(([k, label]) => `<label>${label}<textarea rows="3" maxlength="260" data-tw="${k}" data-id="${x.id}">${esc(twistVal(x, k))}</textarea></label>`).join('')}
-    <div class="status">Empty a box to keep that part like the original.</div>
+  return `${x.twistWhy ? `<div class="why">${esc(x.twistWhy)}</div>` : ''}<div class="status">${x.brain ? `🧠 Based on ${x.brain} of your own reels` : '🧠 Not based on your reels yet, they are not analyzed'}</div>
+    <div class="why" style="margin-top:12px"><b>In the render</b><br>Your model, plus the changes below. Nothing is added to the scene.</div>${TWIST.filter(([k]) => k !== 'guy' || x.hasGuy).map(([k, label]) => `${k === 'story' ? '<div class="why" style="margin-top:12px"><b>After the render, with editing</b><br>Each copy gets its own text, caption and edits.</div>' : ''}<label>${label}<textarea rows="3" maxlength="260" data-tw="${k}" data-id="${x.id}">${esc(twistVal(x, k))}</textarea></label>`).join('')}
+    <div class="status">Empty a box to leave that part alone.</div>
     <div class="links"><button data-render="${x.id}">🎬 Render, about $${Number(x.estimate).toFixed(2)}</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`;
 }
 const typingTwist = () => Boolean(document.activeElement?.dataset.tw);
@@ -1714,6 +1716,10 @@ function renderD() {
   setStatus('dInfo', D.picks.length
     ? `${D.picks.length} pick${D.picks.length === 1 ? '' : 's'} · ${D.outfits} fresh outfit${D.outfits === 1 ? '' : 's'} today · make up to ${D.maxMakes} at a time`
     : D.finding ? 'Looking for today\'s reels now…' : esc(D.findNote) || `No picks yet today. The AI looks at ${D.findAt} Central and you get a push at ${D.pushAt}. You can also ask, or paste a link below.`);
+  const B = D.brain || {};
+  setStatus('dBrain', B.running ? `🧠 Still analyzing your reels, ${B.toWatch} to go. Better results when it is done.`
+    : B.reels && B.full ? `🧠 Using what it learned from ${B.reels} of your reels.`
+    : `🧠 ${B.reels ? 'It has not learned your outfits and characters yet' : 'It has not learned from your reels yet'}. Open the <a href="/insta.html">Reel tracker</a> and tap Analyze all reels first.`);
   const sig = JSON.stringify([D.picks, dAud, dRes, D.drops.map((x) => [x.id, x.status, x.step, x.items.map((i) => i.status)])]);
   if (sig === dSig || typingTwist()) return; dSig = sig;
   const all = [...new Set([...dAud, ...(D.audiences || [])])];
@@ -1724,7 +1730,7 @@ function renderD() {
   });
   $('dResChips').innerHTML = ['480p','720p','1080p'].map((r) => `<button class="chip${r === dRes ? ' on' : ''}" data-r="${r}">${r} · ~$${(PRICES[r] * 15).toFixed(2)} max</button>`).join('');
   $('dResChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { dRes = b.dataset.r; store.set('daily_res', dRes); renderD(); });
-  setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, guy's build <b>${esc(D.pins.guy)}</b> (only when a guy is in the video). The twist adds the rest. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
+  setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, guy's build <b>${esc(D.pins.guy)}</b> (only when a guy is in the video). You see every change before you pay. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
   $('dPicks').innerHTML = D.picks.map(pickHtml).join('');
   wirePicks($('dPicks'));
   if (dHist.length) renderChat();
@@ -1736,7 +1742,7 @@ function renderD() {
         : x.status === 'done' ? `<div class="status ok">✅ Ready: ${done} copies</div>`
         : x.status === 'review' ? twistHtml(x)
         : `<div class="status"><span class="spin"></span>${esc(x.step)}${n ? ` (${done} of ${n} copies)` : ''}…</div>`}
-      ${x.status !== 'review' && x.twist && TWIST.some(([k]) => x.twist[k]) ? `<details><summary>The twist</summary>${TWIST.filter(([k]) => x.twist[k]).map(([k, l]) => `<div class="why"><b>${l}:</b> ${esc(x.twist[k])}</div>`).join('')}</details>` : ''}
+      ${x.status !== 'review' && x.twist && TWIST.some(([k]) => x.twist[k]) ? `<details><summary>What was changed</summary>${TWIST.filter(([k]) => x.twist[k]).map(([k, l]) => `<div class="why"><b>${l}:</b> ${esc(x.twist[k])}</div>`).join('')}</details>` : ''}
       ${x.video ? `<video class="result" src="${x.video}" playsinline controls loop preload="metadata"></video>` : ''}
       <div class="links">
         ${x.igZip ? `<a href="${saveLink(x.igZip)}">📁 Instagram folder</a>` : ''}

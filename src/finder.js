@@ -182,6 +182,7 @@ their cover image, and her message.
   CREATOR and mix different kinds of ideas.
 - A good source has room for a twist: a man whose look can change, an outfit that can stand out, or a moment that means
   something else once the text changes.
+- Use what the playbook says about outfits and people in her own reels when you choose videos and write the twist.
 - concept: the idea behind the video in a few words, without the original's details.
 - You only see the cover and the caption, not the video. Never state what happens in it as a fact when those do not show it.
 - twist: 1 or 2 short sentences with what to change in the existing footage. It is edited, not filmed again, so never

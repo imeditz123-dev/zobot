@@ -95,7 +95,7 @@ async function load() {
 function notesHtml(v) {
   const p = para, ul = bullets;
   return `<div class="notes">${p(`Hook, ${esc(v.hookScore)} out of 10`, v.hook)}${p('What happens', v.story)}${ul('What worked', v.strengths)}${ul('What to fix', v.weaknesses)}${
-    p('Why people leave', v.retentionRisks)}${ul('Ideas to try', v.copyIdeas)}${p('Pacing', v.pacing)}${p('Look', v.visualStyle)}${p('Face', v.face)}${p('Text on screen', v.onScreenText)}</div>`;
+    p('Why people leave', v.retentionRisks)}${ul('Ideas to try', v.copyIdeas)}${p('Pacing', v.pacing)}${p('Look', v.visualStyle)}${p('Face', v.face)}${v.people ? p('People', v.people) : ''}${v.outfits ? p('Outfits', v.outfits) : ''}${p('Text on screen', v.onScreenText)}</div>`;
 }
 function aiHtml(r) {
   const mine = D.analyzing?.id === r.id, shown = open.has(r.id) && notes[r.id];
@@ -115,9 +115,9 @@ function analysisLine() {
   return `Last AI check ${ago(a.at)} ago: ${a.vision} ${a.vision === 1 ? 'reel' : 'reels'} watched.${why} ${auto}`;
 }
 function playbookHtml(b) {
-  return para('', b.summary).replace('<b></b>', '') + bullets('Do more', b.doMore) + bullets('Avoid', b.avoid)
+  return para('', b.summary).replace('<b></b>', '') + bullets('Do more', b.doMore) + bullets('Avoid', b.avoid) + (b.outfits ? para('Outfits', b.outfits) : '') + (b.characters ? para('People in the video', b.characters) : '')
     + `<details${$('pbT').querySelector('details')?.open ? ' open' : ''}><summary>Ideas, hooks and captions</summary>${bullets('Reel ideas', b.ideas)}${bullets('Look for videos like', b.findNext)}${para('Hooks', b.hookStyle)}${para('Captions', b.captionStyle)}${para('How sure is this', b.confidence)}</details>`
-    + `<p class="mut">Learned from ${D.playbookNotes} reels, ${ago(D.playbookAt)} ago. Used for your daily picks, Ask AI, hooks and captions.</p>`;
+    + `<p class="mut">Learned from ${D.playbookNotes} reels, ${ago(D.playbookAt)} ago. Used for your daily picks, Ask AI, outfit and character changes, hooks and captions.</p>`;
 }
 function render() {
   const running = Boolean(D.backfill);

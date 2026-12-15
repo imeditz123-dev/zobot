@@ -18,7 +18,7 @@ import { core } from './recreate.js';
 import { wavespeedRun } from './reels.js';
 import { run, FFMPEG } from './bin.js';
 import { notify } from './alerts.js';
-import { accountGuide, tracker } from './insta.js';
+import { accountGuide, brainInfo, tracker } from './insta.js';
 import { planTwist, cleanTwist, twistText } from './twist.js';
 import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js';
 import { addCreators, removeCreator, listCreators, suggest, explore, directLink, refFor } from './finder.js';
@@ -160,7 +160,7 @@ export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, 
 // ---------------------------------------------------------------- one drop
 function dropState(d) {
   return { id: d.id, pickId: d.pickId, url: d.url, status: d.status, step: d.step, error: d.error, startedAt: d.startedAt,
-    summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, twistWhy: d.twistWhy, estimate: d.estimate, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
+    summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, twistWhy: d.twistWhy, brain: d.brain, estimate: d.estimate, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
     items: (d.job?.variants?.items || []).map(({ look, ...it }) => it) };
 }
 
@@ -187,8 +187,10 @@ async function prepareDrop(d, req) {
       clip = { path: out, token: registerFile(out, job.id), ...(await probe(out)) };
     }
 
-    step('checking the video and planning the twist');
-    const chk = await planTwist(clip, job.dir, { idea: d.idea, recent: S.twists.slice(-8), guide: await accountGuide(), trends: tracker.state().trends });
+    step('watching the video and picking what to change');
+    const guide = await accountGuide();
+    d.brain = guide ? brainInfo().reels : 0;
+    const chk = await planTwist(clip, job.dir, { idea: d.idea, recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
     d.summary = chk.summary; d.hasGuy = chk.hasGuy; d.twistWhy = chk.why;
     if (chk.unsafe) throw new Error(`skipped: ${chk.unsafeReason || 'may show minors or a school setting'}`);
     d.twist = chk.twist;
@@ -198,7 +200,7 @@ async function prepareDrop(d, req) {
     if (d.review) {
       d.status = 'review'; step('waiting for your OK');
       job.variants.busy = false;             // waits as long as the video is kept (6 h)
-      notify('🎭 Twist ready', `${d.summary} Check the twist, then tap Render.`, { priority: 'default', tags: 'performing_arts', click: publicLink() });
+      notify('👀 Ready to check', `${d.summary} Read what will change, then tap Render.`, { priority: 'default', tags: 'performing_arts', click: publicLink() });
       return;
     }
   } catch (e) { return failDrop(d, e); }
@@ -283,14 +285,14 @@ function cleanPick(p) {
     hasGuy: p.hasGuy == null ? null : Boolean(p.hasGuy), source: String(p.source || 'manual').slice(0, 20), addedAt: Date.now(),
   };
 }
-function publicPicks() { return { date: S.date, pushAt: PUSH_AT, findAt: FIND_AT, tz: TZ, finding: Boolean(finding), findNote: S.findNote, picks: S.picks.map(({ ref, ...p }) => p), outfits: S.outfits.length, maxMakes: MAX_MAKES,
+function publicPicks() { return { date: S.date, pushAt: PUSH_AT, findAt: FIND_AT, tz: TZ, finding: Boolean(finding), findNote: S.findNote, brain: brainInfo(), picks: S.picks.map(({ ref, ...p }) => p), outfits: S.outfits.length, maxMakes: MAX_MAKES,
   drops: [...drops.values()].sort((a, b) => b.startedAt - a.startedAt).map(dropState), pins: PINS, audiences: DEFAULT_AUDIENCES }; }
 
 export function mountDaily(app) {
   const r = express.Router();
   r.use(async (_req, _res, next) => { await loadState(); rollDay(); next(); });
 
-  r.get('/today', (_req, res) => res.json(publicPicks()));
+  r.get('/today', async (_req, res) => { await tracker.ready().catch(() => {}); res.json(publicPicks()); });
 
   // From the morning scout or by hand: { picks: [{ url, thumb, creator, views, likes, comments, shares,
   // followers, creatorAvg, ageHours, why, hasGuy, source }], replace }
@@ -317,7 +319,7 @@ export function mountDaily(app) {
       const note = text.replace(link, ' ').replace(/\s+/g, ' ').trim().slice(0, 400);       // "make the guy heavyset"
       const [p] = addPicks([{ url: link, ref: await refFor(link) }], 'ask');
       if (p && note.length > 3) { p.twist = note; saveState(); }
-      return res.json({ reply: `Got it, I added that video${note.length > 3 ? ' with your instructions' : ''}. Tap Make it and I will watch it and plan the twist. You can still change it before anything is paid for.`, added: p ? [p.id] : [], today: publicPicks() });
+      return res.json({ reply: `Got it, I added that video${note.length > 3 ? ' with your instructions' : ''}. Tap Make it and I will watch it and suggest what to change. You read it and can edit it before anything is paid for.`, added: p ? [p.id] : [], today: publicPicks() });
     }
     const history = (Array.isArray(req.body?.history) ? req.body.history : []).slice(-5).map((h) => ({ me: String(h?.me || '').slice(0, 300), ai: String(h?.ai || '').slice(0, 400) }));
     const ans = await suggest({ message: text, max: 5, skip: new Set(S.done), history });
