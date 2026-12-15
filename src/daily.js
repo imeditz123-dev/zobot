@@ -21,7 +21,7 @@ import { notify } from './alerts.js';
 import { accountGuide, tracker } from './insta.js';
 import { planTwist, cleanTwist, twistText } from './twist.js';
 import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js';
-import { addCreators, removeCreator, listCreators, suggest, explore, directLink } from './finder.js';
+import { addCreators, removeCreator, listCreators, suggest, explore, directLink, refFor } from './finder.js';
 
 const { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, probe, getEncoderArgs, processDownload,
   finishGen, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, PRICE_PER_SEC, WORK_ROOT } = core;
@@ -314,8 +314,10 @@ export function mountDaily(app) {
     if (!text) return res.status(400).json({ error: 'type what you are looking for' });
     const link = text.match(/https?:\/\/\S+/)?.[0];
     if (link) {
-      const [p] = addPicks([{ url: link }], 'ask');
-      return res.json({ reply: 'Got it, I added that video. Tap Make it when you want me to recreate it.', added: p ? [p.id] : [], today: publicPicks() });
+      const note = text.replace(link, ' ').replace(/\s+/g, ' ').trim().slice(0, 400);       // "make the guy heavyset"
+      const [p] = addPicks([{ url: link, ref: await refFor(link) }], 'ask');
+      if (p && note.length > 3) { p.twist = note; saveState(); }
+      return res.json({ reply: `Got it, I added that video${note.length > 3 ? ' with your instructions' : ''}. Tap Make it and I will watch it and plan the twist. You can still change it before anything is paid for.`, added: p ? [p.id] : [], today: publicPicks() });
     }
     const history = (Array.isArray(req.body?.history) ? req.body.history : []).slice(-5).map((h) => ({ me: String(h?.me || '').slice(0, 300), ai: String(h?.ai || '').slice(0, 400) }));
     const ans = await suggest({ message: text, max: 5, skip: new Set(S.done), history });

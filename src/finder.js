@@ -264,6 +264,16 @@ export async function suggest({ message, max = 3, skip = new Set(), history = []
   return { reply: String(ans.reply || '').slice(0, 800), picks };
 }
 
+/** A pasted Instagram link we already know (yours, or from a watched creator) can be downloaded through Meta. */
+export async function refFor(url) {
+  const code = (u) => (String(u).match(/instagram\.com\/(?:[\w.]+\/)?(?:reels?|p|tv)\/([\w-]+)/i) || [])[1];
+  const c = code(url);
+  if (!c) return null;
+  try { await tracker.ready(); } catch { return null; }
+  const own = Object.values(tracker.state().reels).find((r) => code(r.url) === c);
+  return own ? { kind: 'own', mediaId: own.id } : pool.find((v) => code(v.url) === c)?.ref || null;
+}
+
 /** A fresh, direct video link for an Instagram pick (Meta's links expire, so ask right before downloading). */
 export async function directLink(ref) {
   await tracker.ready();                   // right after a restart the saved connection may not be loaded yet
