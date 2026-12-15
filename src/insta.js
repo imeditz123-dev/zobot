@@ -93,24 +93,49 @@ function redirectUri(req) {
   return `${proto}://${host}/api/oauth/instagram/callback`;
 }
 
+const IG_FIELDS = 'id,username,followers_count';
+async function findAccounts(token) {
+  const found = new Map(), pages = new Map();   // Instagram id -> account, Page id -> Page name
+  const add = (ig, page, tok) => { if (ig?.id && !found.has(ig.id)) found.set(ig.id, { id: ig.id, username: ig.username, followers: ig.followers_count || 0, page, token: tok || token }); };
+  const addPage = (p) => { pages.set(p.id, p.name || p.id); add(p.instagram_business_account, p.name, p.access_token); };
+  const fields = `id,name,access_token,instagram_business_account{${IG_FIELDS}}`;
+  let after = '';
+  for (let n = 0; n < 5; n++) {
+    const r = await graph('me/accounts', { fields, limit: 50, ...(after ? { after } : {}) }, token);
+    (r.data || []).forEach(addPage);
+    after = r.paging?.next ? r.paging.cursors?.after : '';
+    if (!after) break;
+  }
+  if (found.size) return [...found.values()];
+
+  // Pages owned by a business portfolio are often missing from me/accounts. The token itself still
+  // records which Pages and Instagram accounts were ticked, so look those up directly.
+  const notes = [];
+  const info = (await graph('debug_token', { input_token: token }, `${APP_ID()}|${APP_SECRET()}`)).data || {};
+  const ticked = (...names) => [...new Set((info.granular_scopes || []).filter((g) => names.includes(g.scope)).flatMap((g) => g.target_ids || []))];
+  for (const id of ticked('pages_show_list', 'pages_read_engagement')) {
+    if (pages.has(id)) continue;
+    try { addPage(await graph(id, { fields }, token)); } catch (e) { notes.push(`Page ${id}: ${e.message}`); }
+  }
+  for (const id of ticked('instagram_basic', 'instagram_manage_insights')) {
+    if (found.has(id)) continue;
+    try { add({ id, ...(await graph(id, { fields: IG_FIELDS }, token)) }, '', ''); } catch (e) { notes.push(`Instagram ${id}: ${e.message}`); }
+  }
+  if (found.size) return [...found.values()];
+
+  const missing = ['instagram_basic', 'instagram_manage_insights', 'pages_show_list', 'pages_read_engagement'].filter((x) => !(info.scopes || []).includes(x));
+  let why;
+  if (missing.length) why = `Facebook did not give Zobot these permissions: ${missing.join(', ')}. Add them to your Meta app, then connect again.`;
+  else if (pages.size) why = `Zobot can see your Page (${[...pages.values()].join(', ')}), but no Instagram account is linked to it. Link your Instagram to that Page, then connect again.`;
+  else why = 'Zobot was not given any Facebook Page. Create a Page if you have none, link your Instagram to it, then connect again and tick both.';
+  throw new Error(`Facebook login worked, but: ${why}${notes.length ? ` (${notes.join('; ').slice(0, 300)})` : ''}`);
+}
+
 async function finishLogin(code, redirect) {
   const app = { client_id: APP_ID(), client_secret: APP_SECRET() };
   const short = await graph('oauth/access_token', { ...app, redirect_uri: redirect, code });
   const long = await graph('oauth/access_token', { ...app, grant_type: 'fb_exchange_token', fb_exchange_token: short.access_token });
-  const accounts = [];
-  let after = '';
-  for (let page = 0; page < 5; page++) {
-    const r = await graph('me/accounts', {
-      fields: 'name,access_token,instagram_business_account{id,username,followers_count}', limit: 50, ...(after ? { after } : {}),
-    }, long.access_token);
-    for (const p of r.data || []) {
-      const ig = p.instagram_business_account;
-      if (ig) accounts.push({ id: ig.id, username: ig.username, followers: ig.followers_count || 0, page: p.name, token: p.access_token });
-    }
-    after = r.paging?.next ? r.paging.cursors?.after : '';
-    if (!after) break;
-  }
-  if (!accounts.length) throw new Error('Facebook login worked, but no Instagram account came back. Your Instagram must be a Creator or Business account linked to a Facebook Page, and you must tick both the Page and the Instagram account during login.');
+  const accounts = await findAccounts(long.access_token);
   S.accounts = accounts;
   S.auth = { connectedAt: Date.now() };
   S.lastError = ''; S.warned = '';
@@ -258,6 +283,7 @@ export function mountInsta(app) {
     u.searchParams.set('redirect_uri', redirect);
     u.searchParams.set('state', state);
     u.searchParams.set('response_type', 'code');
+    u.searchParams.set('auth_type', 'rerequest');   // ask again about anything skipped last time
     if (process.env.META_LOGIN_CONFIG_ID) u.searchParams.set('config_id', process.env.META_LOGIN_CONFIG_ID);
     else u.searchParams.set('scope', SCOPES);
     res.json({ url: u.toString() });
