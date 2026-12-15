@@ -1,0 +1,302 @@
+// Instagram connection + reel tracker (read only: it never posts, likes, comments or messages).
+//   Connect button -> Facebook Login -> long-lived token -> every Instagram professional account
+//   linked to your Facebook Pages. Every 3 h it reads your reels' stats from Meta's official API.
+//
+// Egress: one small JSON file in a PRIVATE Supabase bucket, downloaded once per boot and only
+// uploaded after that (uploads are not egress). Thumbnails load straight from Instagram.
+// The token lives in that private file and is never sent to the browser.
+
+import { randomBytes, createHmac } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { db } from './db.js';
+import { notify } from './alerts.js';
+
+const APP_ID = () => (process.env.META_APP_ID || '').trim();
+const APP_SECRET = () => (process.env.META_APP_SECRET || '').trim();
+const VERSION = process.env.META_GRAPH_VERSION || 'v27.0';
+const GRAPH = (process.env.META_GRAPH_BASE || 'https://graph.facebook.com').replace(/\/+$/, '');
+const SCOPES = process.env.META_SCOPES || 'instagram_basic,instagram_manage_insights,pages_show_list,pages_read_engagement';
+const BUCKET = 'insta-private', STATE_FILE = 'state.json';
+const LOCAL_FILE = process.env.INSTA_STATE_FILE || '';      // tests only: keep state on disk
+const HOUR = 3600_000, DAY = 24 * HOUR;
+const REFRESH_MS = 3 * HOUR, MAX_REELS = 300, MAX_POINTS = 40;
+
+// ---------------------------------------------------------------- state
+const blank = () => ({ auth: null, accounts: [], reels: {}, lastRefresh: 0, lastError: '', warned: '' });
+let S = blank();
+let loading = null, loaded = false;
+
+function load() {
+  if (loaded) return Promise.resolve();
+  if (!loading) loading = doLoad().then(() => { loaded = true; }).finally(() => { loading = null; });
+  return loading;
+}
+async function doLoad() {
+  if (LOCAL_FILE) {
+    try { S = { ...blank(), ...JSON.parse(await readFile(LOCAL_FILE, 'utf8')) }; } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    return;
+  }
+  // Only "it does not exist yet" may start empty. Any other error throws, so an outage can never
+  // make us overwrite the saved stats with a blank file.
+  const { data: buckets, error } = await db.storage.listBuckets();
+  if (error) throw new Error(`storage unavailable: ${error.message}`);
+  const b = buckets.find((x) => x.name === BUCKET);
+  if (!b) {
+    const { error: e } = await db.storage.createBucket(BUCKET, { public: false, fileSizeLimit: '5MB' });
+    if (e) throw new Error(`could not create private storage: ${e.message}`);
+    return;
+  }
+  if (b.public) throw new Error(`storage bucket ${BUCKET} must be private`);
+  const { data: list, error: le } = await db.storage.from(BUCKET).list('', { limit: 10 });
+  if (le) throw new Error(`storage unavailable: ${le.message}`);
+  if (!list.some((f) => f.name === STATE_FILE)) return;
+  const { data, error: de } = await db.storage.from(BUCKET).download(STATE_FILE);
+  if (de) throw new Error(`could not read saved stats: ${de.message}`);
+  S = { ...blank(), ...JSON.parse(await data.text()) };
+}
+let saving = Promise.resolve();
+function save() {
+  const body = JSON.stringify(S);
+  const job = saving.then(async () => {
+    if (LOCAL_FILE) return writeFile(LOCAL_FILE, body);
+    const { error } = await db.storage.from(BUCKET).upload(STATE_FILE, Buffer.from(body), { contentType: 'application/json', upsert: true, cacheControl: '0' });
+    if (error) throw new Error(`could not save: ${error.message}`);
+  });
+  saving = job.catch(() => {});
+  return job;
+}
+
+// ---------------------------------------------------------------- Graph API
+async function graph(path, params = {}, token = '') {
+  const url = new URL(`${GRAPH}/${VERSION}/${path}`);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
+  if (token) {
+    url.searchParams.set('access_token', token);
+    url.searchParams.set('appsecret_proof', createHmac('sha256', APP_SECRET()).update(token).digest('hex'));
+  }
+  const r = await fetch(url, { signal: AbortSignal.timeout(30000) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) {
+    const e = new Error(j.error?.error_user_msg || j.error?.message || `Meta answered ${r.status}`);
+    e.code = j.error?.code;
+    throw e;
+  }
+  return j;
+}
+
+const pending = new Map();   // state -> { redirect, at }
+function redirectUri(req) {
+  const base = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (base) return `${base}/api/oauth/instagram/callback`;
+  const host = req.get('x-forwarded-host') || req.get('host');
+  const proto = (req.get('x-forwarded-proto') || req.protocol).split(',')[0];
+  return `${proto}://${host}/api/oauth/instagram/callback`;
+}
+
+async function finishLogin(code, redirect) {
+  const app = { client_id: APP_ID(), client_secret: APP_SECRET() };
+  const short = await graph('oauth/access_token', { ...app, redirect_uri: redirect, code });
+  const long = await graph('oauth/access_token', { ...app, grant_type: 'fb_exchange_token', fb_exchange_token: short.access_token });
+  const accounts = [];
+  let after = '';
+  for (let page = 0; page < 5; page++) {
+    const r = await graph('me/accounts', {
+      fields: 'name,access_token,instagram_business_account{id,username,followers_count}', limit: 50, ...(after ? { after } : {}),
+    }, long.access_token);
+    for (const p of r.data || []) {
+      const ig = p.instagram_business_account;
+      if (ig) accounts.push({ id: ig.id, username: ig.username, followers: ig.followers_count || 0, page: p.name, token: p.access_token });
+    }
+    after = r.paging?.next ? r.paging.cursors?.after : '';
+    if (!after) break;
+  }
+  if (!accounts.length) throw new Error('Facebook login worked, but no Instagram account came back. Your Instagram must be a Creator or Business account linked to a Facebook Page, and you must tick both the Page and the Instagram account during login.');
+  S.accounts = accounts;
+  S.auth = { connectedAt: Date.now() };
+  S.lastError = ''; S.warned = '';
+  await save();
+}
+
+// ---------------------------------------------------------------- stats
+// Meta marks some of these "in development", so fall back to a smaller set if one is refused.
+const METRIC_SETS = [
+  ['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'reposts', 'ig_reels_avg_watch_time', 'reels_skip_rate'],
+  ['views', 'reach', 'likes', 'comments', 'shares', 'saved', 'ig_reels_avg_watch_time'],
+  ['views', 'reach', 'likes', 'comments', 'shares', 'saved'],
+];
+const SHORT = { saved: 'saves', ig_reels_avg_watch_time: 'watchMs', reels_skip_rate: 'skip' };
+let setIdx = 0;
+async function insights(mediaId, token) {
+  for (let i = setIdx; ; i++) {
+    try {
+      const r = await graph(`${mediaId}/insights`, { metric: METRIC_SETS[i].join(',') }, token);
+      setIdx = i;
+      const out = {};
+      for (const m of r.data || []) {
+        const v = m.values?.[0]?.value ?? m.total_value?.value;
+        if (typeof v === 'number') out[SHORT[m.name] || m.name] = v;
+      }
+      return out;
+    } catch (e) {
+      if (e.code !== 100 || i + 1 >= METRIC_SETS.length) throw e;
+    }
+  }
+}
+
+let refreshing = null;
+function refresh() {
+  if (!refreshing) refreshing = doRefresh().finally(() => { refreshing = null; });
+  return refreshing;
+}
+async function doRefresh() {
+  await load();
+  if (!S.accounts.length) return;
+  const now = Date.now();
+  const errors = [];
+  for (const acc of S.accounts) {
+    try {
+      const me = await graph(acc.id, { fields: 'username,followers_count' }, acc.token);
+      acc.username = me.username || acc.username; acc.followers = me.followers_count ?? acc.followers;
+      let after = '', list = [];
+      for (let p = 0; p < 2; p++) {
+        const r = await graph(`${acc.id}/media`, {
+          fields: 'id,caption,media_product_type,permalink,thumbnail_url,timestamp', limit: 50, ...(after ? { after } : {}),
+        }, acc.token);
+        list.push(...(r.data || []));
+        after = r.paging?.next ? r.paging.cursors?.after : '';
+        if (!after) break;
+      }
+      list = list.filter((m) => m.media_product_type === 'REELS');
+      const due = [];
+      for (const m of list) {
+        const old = S.reels[m.id];
+        const r = S.reels[m.id] = { label: '', points: [], stats: {}, at: 0, ...old,
+          id: m.id, account: acc.id, caption: String(m.caption || '').slice(0, 300), url: m.permalink,
+          thumb: m.thumbnail_url || '', posted: Date.parse(m.timestamp) || now };
+        // new reels every time, older ones once a day
+        if (now - r.posted < 14 * DAY || now - r.at > DAY) due.push(r);
+      }
+      let cursor = 0, fatal = null;
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        while (cursor < due.length && !fatal) {
+          const r = due[cursor++];
+          try {
+            const s = await insights(r.id, acc.token);
+            if (!Object.keys(s).length) { r.err = 'no stats yet'; continue; }   // Meta returns empty, not 0
+            r.stats = { ...r.stats, ...s }; r.at = now; delete r.err;
+            if (typeof s.views === 'number') {
+              r.points.push([now, s.views]);
+              if (r.points.length > MAX_POINTS) r.points.splice(1, 1);          // keep the first point
+            }
+          } catch (e) {
+            r.err = e.message.slice(0, 160);
+            if ([4, 17, 32, 190, 613].includes(e.code)) fatal = e;               // rate limit or dead login
+          }
+        }
+      }));
+      if (fatal) throw fatal;
+    } catch (e) { errors.push({ acc, e }); }
+  }
+  const keep = Object.values(S.reels).sort((a, b) => b.posted - a.posted).slice(0, MAX_REELS);
+  S.reels = Object.fromEntries(keep.map((r) => [r.id, r]));
+  S.lastRefresh = now;
+  S.lastError = errors.map(({ acc, e }) => `@${acc.username}: ${e.message}`).join(' | ');
+  const expired = errors.some(({ e }) => e.code === 190);
+  if (expired && S.warned !== 'expired') {
+    S.warned = 'expired';
+    await notify('Instagram disconnected', 'Open the Reel tracker and tap Connect Instagram again.', { priority: 'default' });
+  } else if (!errors.length) S.warned = '';
+  await save();
+}
+
+const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+function speed(r, now) {   // views per hour over roughly the last day
+  const last = r.points.at(-1);
+  if (!last) return 0;
+  const from = r.points.find((p) => last[0] - p[0] <= 26 * HOUR && p !== last);
+  if (from) return Math.max(0, (last[1] - from[1]) / ((last[0] - from[0]) / HOUR));
+  return now - r.posted < 3 * DAY ? last[1] / Math.max(1, (last[0] - r.posted) / HOUR) : 0;
+}
+function view() {
+  const now = Date.now();
+  const all = Object.values(S.reels);
+  // "Usual" = the middle reel of that account, using reels at least 2 days old.
+  const usual = Object.fromEntries(S.accounts.map((a) => [a.id, median(all.filter((r) => r.account === a.id && now - r.posted > 2 * DAY && r.stats.views != null).map((r) => r.stats.views))]));
+  const name = Object.fromEntries(S.accounts.map((a) => [a.id, a.username]));
+  const reels = all.filter((r) => name[r.account]).map((r) => {
+    const { views, reach, shares = 0, saves = 0 } = r.stats;
+    return { id: r.id, account: name[r.account], caption: r.caption, url: r.url, thumb: r.thumb, posted: r.posted, label: r.label, err: r.err,
+      ...r.stats, perHour: Math.round(speed(r, now)), times: usual[r.account] && views != null ? +(views / usual[r.account]).toFixed(1) : null,
+      sharePct: reach ? +(((shares + saves) / reach) * 100).toFixed(2) : null };
+  }).sort((a, b) => b.posted - a.posted);
+  const groups = {};
+  for (const r of reels) if (r.label && r.views != null) (groups[r.label] ||= []).push(r);
+  const labels = Object.entries(groups).map(([label, rs]) => ({ label, count: rs.length, medianViews: Math.round(median(rs.map((r) => r.views))),
+    medianShare: +median(rs.map((r) => r.sharePct || 0)).toFixed(2) })).sort((a, b) => b.medianViews - a.medianViews);
+  return { accounts: S.accounts.map((a) => ({ username: a.username, followers: a.followers, usual: Math.round(usual[a.id]) })), reels, labels };
+}
+
+// ---------------------------------------------------------------- routes
+export function mountInsta(app) {
+  const wrap = (fn) => async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try { await load(); await fn(req, res); } catch (e) { res.status(500).json({ error: e.message }); }
+  };
+  app.get('/api/insta/state', wrap(async (req, res) => {
+    res.json({ configured: Boolean(APP_ID() && APP_SECRET()), connected: S.accounts.length > 0, redirectUri: redirectUri(req),
+      lastRefresh: S.lastRefresh, lastError: S.lastError, refreshing: Boolean(refreshing), ...view() });
+  }));
+  // Password-protected: only someone with the dashboard password can start a connection.
+  app.post('/api/insta/connect', wrap(async (req, res) => {
+    if (!APP_ID() || !APP_SECRET()) return res.status(400).json({ error: 'META_APP_ID and META_APP_SECRET are not set in Railway yet' });
+    for (const [k, v] of pending) if (Date.now() - v.at > 10 * 60_000) pending.delete(k);
+    const state = randomBytes(24).toString('hex');
+    const redirect = redirectUri(req);
+    pending.set(state, { redirect, at: Date.now() });
+    const u = new URL(`https://www.facebook.com/${VERSION}/dialog/oauth`);
+    u.searchParams.set('client_id', APP_ID());
+    u.searchParams.set('redirect_uri', redirect);
+    u.searchParams.set('state', state);
+    u.searchParams.set('response_type', 'code');
+    if (process.env.META_LOGIN_CONFIG_ID) u.searchParams.set('config_id', process.env.META_LOGIN_CONFIG_ID);
+    else u.searchParams.set('scope', SCOPES);
+    res.json({ url: u.toString() });
+  }));
+  // Facebook sends the browser back here; only a state we just created is accepted, once.
+  app.get('/api/oauth/instagram/callback', async (req, res) => {
+    try {
+      const p = pending.get(String(req.query.state || ''));
+      pending.delete(String(req.query.state || ''));
+      if (!p || Date.now() - p.at > 10 * 60_000) throw new Error('That login link expired. Tap Connect again.');
+      if (req.query.error) throw new Error(String(req.query.error_description || req.query.error));
+      await load();
+      await finishLogin(String(req.query.code || ''), p.redirect);
+      refresh().catch((e) => console.warn(`[insta] refresh: ${e.message}`));
+      res.redirect('/insta.html?connected=1');
+    } catch (e) { res.redirect('/insta.html?error=' + encodeURIComponent(e.message)); }
+  });
+  app.post('/api/insta/refresh', wrap(async (_req, res) => {
+    if (!S.accounts.length) return res.status(400).json({ error: 'connect Instagram first' });
+    if (Date.now() - S.lastRefresh < 60_000) return res.json({ started: false });
+    refresh().catch((e) => console.warn(`[insta] refresh: ${e.message}`));
+    res.json({ started: true });
+  }));
+  app.post('/api/insta/label', wrap(async (req, res) => {
+    const r = Object.hasOwn(S.reels, String(req.body.id)) && S.reels[String(req.body.id)];
+    if (!r) return res.status(404).json({ error: 'reel not found' });
+    r.label = String(req.body.label || '').trim().slice(0, 40);
+    await save();
+    res.json({ ok: true });
+  }));
+  app.post('/api/insta/disconnect', wrap(async (_req, res) => {
+    S.accounts = []; S.auth = null; await save(); res.json({ ok: true });
+  }));
+
+  if (process.env.RAILWAY_ENVIRONMENT || process.env.INSTA_TRACK === '1') {
+    const tick = async () => {
+      await load();
+      if (S.accounts.length && Date.now() - S.lastRefresh > REFRESH_MS) await refresh();
+    };
+    setInterval(() => tick().catch((e) => console.warn(`[insta] ${e.message}`)), 10 * 60_000).unref();
+  }
+}

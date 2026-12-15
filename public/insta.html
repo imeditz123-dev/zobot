@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Reels" />
+<meta name="theme-color" content="#0b0d12" />
+<title>Reel tracker</title>
+<style>
+  :root { --bg:#0b0d12; --card:#151922; --line:#242a36; --txt:#e8ecf3; --mut:#8b93a4; --acc:#6ea8fe; --ok:#38d39f; --err:#ff6b6b; --warn:#ffc65c; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0 auto; max-width:760px; background:var(--bg); font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:var(--txt);
+    padding:calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 50px); }
+  h1 { font-size:21px; margin:8px 4px 2px; } h2 { font-size:16px; margin:0 0 8px; }
+  a { color:var(--acc); } .mut { color:var(--mut); font-size:13px; } .err { color:var(--err); } .ok { color:var(--ok); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; margin:12px 0; }
+  .row { display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  button { border:0; border-radius:12px; padding:12px 14px; font:inherit; font-weight:700; background:var(--acc); color:#07101f; cursor:pointer; }
+  button.sec { background:#222836; color:var(--txt); border:1px solid var(--line); } button:disabled { opacity:.4; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+  input,select { background:#0e121a; border:1px solid var(--line); color:var(--txt); border-radius:11px; padding:11px; font-size:16px; min-width:0; }
+  code { display:block; background:#0e121a; padding:10px; border-radius:9px; font-size:13px; overflow-wrap:anywhere; margin:8px 0; }
+  .reel { display:grid; grid-template-columns:72px minmax(0,1fr); gap:12px; }
+  .reel img, .ph { width:72px; height:128px; object-fit:cover; border-radius:10px; background:#0e121a; }
+  .cap { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-size:14px; }
+  .badge { font-size:12px; font-weight:800; padding:3px 9px; border-radius:99px; background:#222836; white-space:nowrap; }
+  .badge.hot { background:var(--ok); color:#04150e; } .badge.up { background:var(--warn); color:#1d1400; }
+  .nums { display:flex; flex-wrap:wrap; gap:4px 14px; margin:8px 0; font-size:13px; color:var(--mut); } .nums b { color:var(--txt); font-size:15px; }
+  .reel input { width:100%; font-size:16px; padding:8px 10px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; } th { text-align:left; color:var(--mut); font-weight:600; } td,th { padding:6px 4px; border-bottom:1px solid var(--line); }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<h1>📈 Reel tracker</h1>
+<div class="mut" style="margin:0 4px"><a href="/recreate.html">Back to tools</a></div>
+<div id="msg" role="status" style="margin:8px 4px"></div>
+
+<form class="card hidden" id="login"><h2>Dashboard password</h2>
+  <div class="row"><input id="pass" type="password" autocomplete="current-password" aria-label="Dashboard password" style="flex:1"><button>Open</button></div></form>
+
+<div class="card hidden" id="connect">
+  <h2>Connect Instagram</h2>
+  <p class="mut">Read only. It can see your reel stats. It cannot post, like, comment or message.</p>
+  <p class="mut">One time: paste this link into your Meta app under Facebook Login, Settings, Valid OAuth Redirect URIs:</p>
+  <code id="redir"></code>
+  <div class="row"><button class="sec" id="copy" type="button">Copy link</button><button id="go" type="button">Connect Instagram</button></div>
+</div>
+
+<div id="main" class="hidden">
+  <div class="card"><div id="accs"></div>
+    <div class="row" style="margin-top:10px"><span class="mut" id="when"></span>
+      <span class="row"><button class="sec" id="re" type="button">Refresh</button><button class="sec" id="off" type="button">Disconnect</button></span></div></div>
+  <div class="card hidden" id="lab"><h2>What's winning by label</h2><div id="labT"></div></div>
+  <div class="row"><select id="sort" aria-label="Sort reels">
+    <option value="posted">Newest</option><option value="perHour">Moving fastest now</option><option value="times">Biggest vs usual</option>
+    <option value="views">Most views</option><option value="sharePct">Most shared + saved</option></select>
+    <select id="acc" aria-label="Account"><option value="">All accounts</option></select></div>
+  <div id="list"></div>
+</div>
+<datalist id="labels"></datalist>
+<script>
+const $ = (i) => document.getElementById(i);
+let D = null;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const n = (v) => v == null ? 'n/a' : Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
+const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 60 ? m + ' min' : m < 2880 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' days'; };
+const say = (t, c = '') => { $('msg').textContent = t; $('msg').className = c; };
+const getPass = () => localStorage.getItem('recreate_pass') || localStorage.getItem('dashPass') || '';
+async function api(path, body) {
+  const r = await fetch('/api/insta/' + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-dash-pass': getPass() }, body: body && JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { $('login').classList.remove('hidden'); throw new Error('Enter your dashboard password'); }
+  if (!r.ok) throw new Error(j.error || 'Something went wrong');
+  return j;
+}
+async function load() {
+  D = await api('state');
+  $('login').classList.add('hidden');
+  $('connect').classList.toggle('hidden', D.connected); $('main').classList.toggle('hidden', !D.connected);
+  $('redir').textContent = D.redirectUri;
+  if (!D.configured) say('META_APP_ID and META_APP_SECRET are not set on this server yet.', 'err');
+  if (D.connected) render();
+}
+function render() {
+  $('accs').innerHTML = D.accounts.map((a) => `<div><b>@${esc(a.username)}</b> <span class="mut">${n(a.followers)} followers, usual reel ${n(a.usual)} views</span></div>`).join('');
+  $('when').textContent = D.refreshing ? 'Updating now...' : D.lastRefresh ? `Updated ${ago(D.lastRefresh)} ago` : 'Not updated yet';
+  if (D.lastError) say(D.lastError, 'err');
+  const cur = $('acc').value;
+  $('acc').innerHTML = '<option value="">All accounts</option>' + D.accounts.map((a) => `<option>${esc(a.username)}</option>`).join(''); $('acc').value = cur;
+  $('lab').classList.toggle('hidden', !D.labels.length);
+  $('labT').innerHTML = '<table><tr><th>Label</th><th>Reels</th><th>Middle views</th><th>Shared + saved</th></tr>' + D.labels.map((l) => `<tr><td>${esc(l.label)}</td><td>${l.count}</td><td>${n(l.medianViews)}</td><td>${l.medianShare}%</td></tr>`).join('') + '</table>';
+  $('labels').innerHTML = D.labels.map((l) => `<option value="${esc(l.label)}">`).join('');
+  const k = $('sort').value, who = $('acc').value;
+  const rs = D.reels.filter((r) => !who || r.account === who).sort((a, b) => (b[k] ?? -1) - (a[k] ?? -1));
+  $('list').innerHTML = rs.map((r) => {
+    const b = r.times == null ? '' : `<span class="badge ${r.times >= 3 ? 'hot' : r.times >= 1.5 ? 'up' : ''}">${r.times}x usual</span>`;
+    return `<div class="card reel"><a href="${esc(r.url)}" target="_blank" rel="noopener">${r.thumb ? `<img src="${esc(r.thumb)}" alt="Open reel" loading="lazy" referrerpolicy="no-referrer">` : '<div class="ph"></div>'}</a>
+      <div><div class="row"><span class="mut">@${esc(r.account)}, ${ago(r.posted)} ago</span>${b}</div><div class="cap">${esc(r.caption || 'No caption')}</div>
+      <div class="nums"><span><b>${n(r.views)}</b> views</span><span><b>${n(r.perHour)}</b>/hour</span><span><b>${n(r.reach)}</b> reach</span><span><b>${n(r.shares)}</b> shares</span><span><b>${n(r.saves)}</b> saves</span>${
+        r.watchMs != null ? `<span><b>${(r.watchMs / 1000).toFixed(1)}s</b> watched</span>` : ''}${r.skip != null ? `<span><b>${+r.skip.toFixed(1)}%</b> skipped</span>` : ''}</div>
+      ${r.err ? `<div class="mut">${esc(r.err)}</div>` : ''}
+      <input data-id="${esc(r.id)}" list="labels" maxlength="40" value="${esc(r.label)}" placeholder="Label (audience or hook)" aria-label="Label for this reel"></div></div>`;
+  }).join('') || `<p class="mut">${D.refreshing ? 'Reading your reels...' : 'No reels found yet.'}</p>`;
+}
+const act = (fn) => async (e) => { e?.preventDefault?.(); try { await fn(e); } catch (x) { say(x.message, 'err'); } };
+$('login').onsubmit = act(async () => { localStorage.setItem('recreate_pass', $('pass').value); say(''); await load(); });
+$('go').onclick = act(async () => { location.href = (await api('connect', {})).url; });
+$('copy').onclick = act(async () => { await navigator.clipboard.writeText(D.redirectUri); say('Copied', 'ok'); });
+async function poll() { await load(); if (D.refreshing) setTimeout(() => poll().catch((e) => say(e.message, 'err')), 4000); }
+$('re').onclick = act(async () => { const r = await api('refresh', {}); say(r.started ? '' : 'Already up to date'); await poll(); });
+$('off').onclick = act(async () => { if (!confirm('Disconnect Instagram? Your saved stats stay.')) return; await api('disconnect', {}); await load(); });
+$('sort').onchange = $('acc').onchange = render;
+$('list').addEventListener('change', act(async (e) => { if (!e.target.dataset.id) return; await api('label', { id: e.target.dataset.id, label: e.target.value }); say('Label saved', 'ok'); await load(); }));
+const q = new URLSearchParams(location.search);
+if (q.get('connected')) say('Instagram connected. Reading your reels now.', 'ok');
+if (q.get('error')) say(q.get('error'), 'err');
+if (q.size) history.replaceState(null, '', location.pathname);
+poll().catch((e) => say(e.message, 'err'));
+</script>
+</body>
+</html>

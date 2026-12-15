@@ -17,6 +17,7 @@ import { mountRecreate } from './recreate.js';
 import { mountShop } from './shop.js';
 import { mountVariants } from './variants.js';
 import { mountDaily } from './daily.js';
+import { mountInsta } from './insta.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -51,6 +52,7 @@ mountRecreate(app);
 mountShop(app);
 mountVariants(app);
 mountDaily(app);
+mountInsta(app);
 
 // --- Fanvue OAuth: connect button -> Fanvue -> callback ---
 app.get('/api/oauth/login', (req, res) => {
