@@ -1,7 +1,8 @@
 // Daily drops: every day the finder (finder.js) adds 3 rising reels from the creators you watch, chosen
 // with your playbook. At 12:00 PM Central you get a push with today's picks. You can also ask for a reel
 // in your own words, or paste a link. Nothing paid runs until you tap "Make it"; then it runs by itself:
-//   download -> trim to 15 s -> safety check and twist plan (twist.js) -> you approve or edit the twist ->
+//   download -> trim to 15 s -> age check and twist plan (twist.js) -> you see the photos, the final prompt and the
+//   texts, correct it in your own words or by hand, and approve ->
 //   Wan 3.0 with your locked references (face, top, lower body, guy), today's outfit and the twist -> audience copies for Instagram and
 //   TikTok (different hooks, captions, hashtags and text style) -> one zip "folder" per platform.
 //
@@ -19,7 +20,7 @@ import { wavespeedRun } from './reels.js';
 import { run, FFMPEG } from './bin.js';
 import { notify } from './alerts.js';
 import { accountGuide, brainInfo, tracker } from './insta.js';
-import { planTwist, cleanTwist, twistText } from './twist.js';
+import { planTwist, cleanTwist, cleanTexts, twistText, soundsUnderage, TWIST_FIELDS } from './twist.js';
 import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js';
 import { addCreators, removeCreator, listCreators, suggest, explore, directLink, refFor } from './finder.js';
 
@@ -28,6 +29,7 @@ const { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, prob
 
 const TZ = process.env.DAILY_TZ || 'America/Chicago';
 const PUSH_AT = process.env.DAILY_PUSH_AT || '12:00';
+const MIN_TEXTS = 5;          // different on-screen texts per video, to split test (plus one copy without text)
 const MAX_PICKS = 10, MAX_MAKES = 3, DAILY_PICKS = 3;
 const FIND_AT = addMinutes(PUSH_AT, -30);
 const LOCAL_FILE = process.env.DAILY_STATE_FILE || '';      // tests only: keep state on disk
@@ -135,21 +137,39 @@ async function pinned() {
   const pick = (arr) => arr.slice().sort((a, b) => S.usedOutfits.indexOf(a.file) - S.usedOutfits.indexOf(b.file))[0] || null;
   return { ...out, outfitUpper: pick(dailyUpper), outfitLower: pick(dailyLower) };
 }
+// Chosen once per video, before you approve it, so the photos you see are the photos that get used.
+async function lockRefs(d) {
+  const P = await pinned();
+  if (!P.face) throw new Error(`face photo "${PINS.face}" is not in your library`);
+  const upper = P.outfitUpper || P.upper;
+  if (!upper) throw new Error(`top photo "${PINS.upper}" is not in your library`);
+  d.refs = { face: P.face, upper, lower: P.outfitLower || P.lower, guy: P.guy, upperIsDaily: Boolean(P.outfitUpper), lowerIsDaily: Boolean(P.outfitLower) };
+  d.outfit = upper.name;
+  if (P.outfitUpper) { S.usedOutfits = [...S.usedOutfits.filter((f) => f !== upper.file), upper.file].slice(-300); saveState(); }
+}
+const isWoman = (t) => /\b(wom[ae]n|girls?|girlfriend|lady|ladies|female)\b/i.test(t || '');
+/** The photos that go to Wan, in order (Image 1, 2, ...), and the exact prompt, for the plan as it is now. */
+function renderInput(d) {
+  const R = d.refs, guyRef = d.twist.guy && !isWoman(d.twist.guy) ? R.guy : null;
+  const refs = [[R.face, 'Her face and hair'], [R.upper, R.upperIsDaily ? "Her top (today's outfit) and chest" : 'Her top and chest'],
+    [R.lower, R.lowerIsDaily && !d.twist.lower ? "Her bottoms (today's outfit) and shape" : 'Her lower body shape only'], [guyRef, "The guy's pants only"]].filter(([r]) => r).map(([r, use]) => ({ ...r, use }));
+  return { refs, prompt: dailyPrompt({ upperIsDaily: R.upperIsDaily, lowerIsDaily: R.lowerIsDaily, twist: d.twist, hasLower: Boolean(R.lower), hasGuyRef: Boolean(guyRef), removeText: d.removeText }) };
+}
 
 // ---------------------------------------------------------------- the Wan prompt
 // Same sentence as CLEAN_LINE in public/recreate.html.
 const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish. Add no new text, captions or emojis.';
 export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuyRef, removeText }) {
   const s = [];
-  s.push('Replace the woman in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.');
+  s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.`);
   s.push('She wears the exact top from Image 2, with the same fit, the same amount of cleavage and the same tan skin as in Image 2. Give her the exact breast size of the woman in Image 2.');
   if (twist.lower) s.push(`She wears ${twist.lower}.`);
   if (hasLower) s.push(lowerIsDaily && !twist.lower
     ? 'She wears the exact bottoms from Image 3, and has the exact wide hips, thighs and butt of the woman in Image 3.'
     : 'Give her the exact wide hips, thighs and butt size of the woman in Image 3. Use Image 3 only for her lower body shape.');
   if (twist.guy) s.push(hasGuyRef
-    ? `Replace the man in Video 1 with ${twist.guy}. He has the noticeable bulge in his pants from Image ${hasLower ? 4 : 3}. Use Image ${hasLower ? 4 : 3} only for his pants. His body build, hair and clothes are as described here.`
-    : `Replace the man in Video 1 with ${twist.guy}.`);
+    ? `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy}. He has the noticeable bulge in his pants from Image ${hasLower ? 4 : 3}. Use Image ${hasLower ? 4 : 3} only for his pants. His body build, hair and clothes are as described here.`
+    : `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy}.`);
   if (twist.swap) s.push(`${twist.swap}.`);
   s.push(`Everyone does exactly the same movements, gestures, timing and facial expressions as in Video 1, with the same ${twist.swap ? 'camera angle, camera movement and lighting. Everything else in the scene stays as in Video 1' : 'background, camera angle, camera movement and lighting'}.`);
   if (removeText) s.push(REMOVE_TEXT);
@@ -159,8 +179,10 @@ export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, 
 
 // ---------------------------------------------------------------- one drop
 function dropState(d) {
+  const inp = d.refs && d.twist ? renderInput(d) : null;
   return { id: d.id, pickId: d.pickId, url: d.url, status: d.status, step: d.step, error: d.error, startedAt: d.startedAt,
-    summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, twistWhy: d.twistWhy, brain: d.brain, estimate: d.estimate, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
+    summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, twistWhy: d.twistWhy, brain: d.brain, texts: d.texts || [], reply: d.reply || '', asks: d.asks || [],
+    refs: (d.usedRefs || inp?.refs || []).map((r) => ({ name: r.name, use: r.use, thumb: r.thumb })), prompt: d.prompt || inp?.prompt || '', estimate: d.estimate, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
     items: (d.job?.variants?.items || []).map(({ look, ...it }) => it) };
 }
 
@@ -169,6 +191,20 @@ function failDrop(d, e) {
   d.status = 'error'; d.error = e.message.slice(0, 300);
   d.job.variants.busy = false;
   logLine(d.job, `daily failed: ${d.error}`);
+}
+
+function setPlan(d, p) {
+  d.summary = p.summary; d.hasGuy = p.hasGuy; d.twistWhy = p.why; d.moment = p.moment; d.reply = p.reply;
+  d.twist = p.twist; d.texts = p.texts; d.aiTexts = p.texts;
+}
+/** What she changed by hand: { twist: { some fields }, texts }. Fields that are not sent stay. */
+function applyEdits(d, b) {
+  if (b?.twist) {
+    const t = cleanTwist({ ...d.twist, ...Object.fromEntries(TWIST_FIELDS.filter((k) => b.twist[k] != null).map((k) => [k, b.twist[k]])) });
+    if (soundsUnderage(t)) throw new Error('Everyone in the video has to be an adult. Change that description first.');
+    d.twist = t;
+  }
+  if (b?.texts != null) d.texts = cleanTexts(b.texts);
 }
 
 // Part 1, free: get the video, check it and plan the twist.
@@ -190,17 +226,18 @@ async function prepareDrop(d, req) {
     step('watching the video and picking what to change');
     const guide = await accountGuide();
     d.brain = guide ? brainInfo().reels : 0;
-    const chk = await planTwist(clip, job.dir, { idea: d.idea, recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
-    d.summary = chk.summary; d.hasGuy = chk.hasGuy; d.twistWhy = chk.why;
+    const chk = await planTwist(clip, job.dir, { idea: [d.idea, d.hook && `Text idea: ${d.hook}`].filter(Boolean).join('. '), audiences: d.audiences, count: Math.max(MIN_TEXTS, d.audiences.length), recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
+    setPlan(d, chk);
     if (chk.unsafe) throw new Error(`skipped: ${chk.unsafeReason || 'may show minors or a school setting'}`);
-    d.twist = chk.twist;
+    step('choosing your reference photos');
+    await lockRefs(d);
     d.clip = clip;
     d.duration = Math.max(2, Math.min(15, Math.round(clip.dur)));
     d.estimate = +(PRICE_PER_SEC[d.resolution] * d.duration).toFixed(2);
     if (d.review) {
       d.status = 'review'; step('waiting for your OK');
       job.variants.busy = false;             // waits as long as the video is kept (6 h)
-      notify('👀 Ready to check', `${d.summary} Read what will change, then tap Render.`, { priority: 'default', tags: 'performing_arts', click: publicLink() });
+      notify('👀 Ready to check', `${d.summary} Check the photos, the changes and the texts, then tap Render.`, { priority: 'default', tags: 'performing_arts', click: publicLink() });
       return;
     }
   } catch (e) { return failDrop(d, e); }
@@ -211,18 +248,8 @@ async function prepareDrop(d, req) {
 async function renderDrop(d, req) {
   const job = d.job, step = stepper(d), clip = d.clip;
   try {
-    step('loading your references');
-    const P = await pinned();
-    if (!P.face) throw new Error(`face photo "${PINS.face}" is not in your library`);
-    const upper = P.outfitUpper || P.upper;
-    if (!upper) throw new Error(`top photo "${PINS.upper}" is not in your library`);
-    const lower = P.outfitLower || P.lower;
-    const refs = [P.face, upper, ...(lower ? [lower] : []), ...(d.twist.guy && P.guy ? [P.guy] : [])];
-    d.outfit = upper.name;
-    if (P.outfitUpper) { S.usedOutfits = [...S.usedOutfits.filter((f) => f !== upper.file), upper.file].slice(-300); saveState(); }
-
-    const prompt = dailyPrompt({ upperIsDaily: Boolean(P.outfitUpper), lowerIsDaily: Boolean(P.outfitLower), twist: d.twist,
-      hasLower: Boolean(lower), hasGuyRef: Boolean(d.twist.guy && P.guy), removeText: d.removeText });
+    const { refs, prompt } = renderInput(d);
+    d.usedRefs = refs;
     const duration = d.duration;
     d.cost = d.estimate;
     d.prompt = prompt;
@@ -243,10 +270,10 @@ async function renderDrop(d, req) {
     const base = tok && files.get(tok)?.path;
     if (!base) throw new Error('the video finished but could not be saved on the server');
 
-    step('making audience copies for Instagram and TikTok');
+    step('making the copies: one without text, one for each text');
     const set = await buildPlatformCopies(job, req, base, d.audiences,
       [d.summary && `Original video: ${d.summary}`, said && `Changed in this version: ${said}`,
-        d.twist.story && `The text must tell this new story instead of the original one: ${d.twist.story}. Give every copy a clearly different take on it, and still keep each hook to 9 words at most`, d.hook && `Starting idea for the hook: ${d.hook}`, d.caption && `Starting idea for the caption: ${d.caption}`].filter(Boolean).join('. '), said);
+        d.moment && `What happens: ${d.moment}`].filter(Boolean).join('. '), said, d.texts);
 
     step('packing folders');
     const pack = async (platform, label) => {
@@ -257,7 +284,7 @@ async function renderDrop(d, req) {
         const slug = (it.audience || 'copy').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
         if (p) entries.push({ name: `${label}/${String(k + 1).padStart(2, '0')}-${slug}.mp4`, path: p });
       });
-      const txt = ok.map((it, k) => `${String(k + 1).padStart(2, '0')} · ${it.audience}\nHook: ${it.hook}\n\n${it.caption}\n\n${(it.hashtags || []).map((h) => '#' + h).join(' ')}\n`).join('\n----------\n\n');
+      const txt = ok.map((it, k) => `${String(k + 1).padStart(2, '0')} · ${it.audience}\nText on screen: ${it.hook || 'none'}\n\n${it.caption}\n\n${(it.hashtags || []).map((h) => '#' + h).join(' ')}\n`).join('\n----------\n\n');
       entries.push({ name: `${label}/captions.txt`, data: Buffer.from(txt, 'utf8') });
       const zp = join(job.dir, `${label}-${S.date}-${d.id.slice(0, 4)}.zip`);
       await writeZip(zp, entries);
@@ -377,13 +404,41 @@ export function mountDaily(app) {
     res.json(dropState(d));
     prepareDrop(d, req);
   });
-  // You approved the twist: { id, twist: { guy, lower, swap, story } }. An empty field keeps the original. This is the paid step.
-  r.post('/render', (req, res) => {
+  const inReview = (req, res) => {
     const d = drops.get(req.body?.id);
-    if (!d || !existsSync(d.clip?.path || '')) return res.status(410).json({ error: 'this one expired, tap Make it again' });
-    if (d.status !== 'review') return res.status(409).json({ error: 'already started' });
+    if (!d || !existsSync(d.clip?.path || '')) { res.status(410).json({ error: 'this one expired, tap Make it again' }); return null; }
+    if (d.status !== 'review') { res.status(409).json({ error: 'already started' }); return null; }
+    if (d.fixing) { res.status(409).json({ error: 'the AI is still changing the plan, wait a few seconds' }); return null; }
+    return d;
+  };
+  // Save what she typed, so the prompt on the page is always the one that gets used: { id, twist, texts }
+  r.post('/edit', (req, res) => {
+    const d = inReview(req, res); if (!d) return;
+    try { applyEdits(d, req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
+    res.json(dropState(d));
+  });
+  // "The main person is the guy", "swap the guy for a girl": the AI corrects its plan. { id, text, twist, texts }. Free.
+  r.post('/fix', safe(async (req, res) => {
+    const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (!text) return res.status(400).json({ error: 'type what should be different' });
+    const d = inReview(req, res); if (!d) return;
+    applyEdits(d, req.body);
+    d.fixing = true;
+    try {
+      const asks = [...(d.asks || []), text].slice(-8);
+      const hers = d.texts.filter((t) => !d.aiTexts.includes(t));
+      const p = await planTwist(d.clip, d.job.dir, { guide: await accountGuide(), audiences: d.audiences, count: Math.max(MIN_TEXTS, d.texts.length),
+        fix: { twist: d.twist, texts: d.texts, hers, asks } });
+      if (p.unsafe) return res.status(400).json({ error: `I kept the old plan: ${p.unsafeReason || 'everyone in the video has to be an adult'}` });
+      setPlan(d, p); if (p.changed.length) d.asks = asks; d.aiTexts = p.texts.filter((t) => !hers.includes(t));
+      res.json(dropState(d));
+    } finally { d.fixing = false; }
+  }));
+  // You approved the plan: { id, twist, texts }. An empty field keeps the original. This is the paid step.
+  r.post('/render', (req, res) => {
+    const d = inReview(req, res); if (!d) return;
     if ([...drops.values()].filter((x) => x.status === 'running').length >= MAX_MAKES) return res.status(409).json({ error: `${MAX_MAKES} are already being made, wait for one to finish` });
-    if (req.body.twist) d.twist = cleanTwist(req.body.twist);
+    try { applyEdits(d, req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
     d.status = 'running'; d.step = 'starting'; d.job.variants.busy = true;
     res.json(dropState(d));
     renderDrop(d, req);

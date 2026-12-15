@@ -88,7 +88,7 @@ export function wrapHook(text, maxChars = 18) {
     if ((cur + ' ' + w).trim().length > maxChars && cur) { lines.push(cur); cur = w; } else cur = (cur + ' ' + w).trim();
   }
   if (cur) lines.push(cur);
-  return lines.slice(0, 4).join('\n');
+  return lines.slice(0, 6).join('\n');
 }
 const ffPath = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
 
@@ -162,14 +162,16 @@ const PLATFORM_NOTES = {
   tt: 'Platform: TikTok. Write hooks the way TikTok text overlays read: casual, often lowercase, "pov:", "me when", "nobody:", "tell me why". Caption short and casual. Hashtags: 3 to 5 niche tags (no #fyp spam).',
   ig: 'Platform: Instagram Reels. Hooks in sentence case, punchy, a bit more polished than TikTok. Caption can tease and ask a question. Hashtags: 3 to 5 niche tags.',
 };
-export async function writeCopy(V, dir, audiences, count, { notes = '', avoid = [], platform = '' } = {}) {
+export async function writeCopy(V, dir, audiences, count, { notes = '', avoid = [], platform = '', texts = null } = {}) {
   if (PLATFORM_NOTES[platform]) notes = `${PLATFORM_NOTES[platform]} ${notes}`.trim();
   if (!config.gemini.apiKey) throw new Error('GEMINI_API_KEY is not set');
   const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
   const safetySettings = [HarmCategory.HARM_CATEGORY_HARASSMENT, HarmCategory.HARM_CATEGORY_HATE_SPEECH,
     HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT]
     .map((category) => ({ category, threshold: HarmBlockThreshold.BLOCK_NONE }));
-  const ask = audiences.length
+  const ask = texts
+    ? `Write exactly ${texts.length} variants, in this order. The on-screen text is already decided: return it unchanged as hook, and write a caption and hashtags that fit that text and what happens in the video. Every caption must be different.\n${texts.map((t, i) => `${i + 1}. audience "${audiences[i]}": ${t ? JSON.stringify(t) : 'this copy has no text on screen, so the caption has to carry the idea (hook is an empty string)'}`).join('\n')}`
+    : audiences.length
     ? `Write exactly ${audiences.length} variants, one per audience, in this order: ${audiences.map((a) => `"${a}"`).join(', ')}.`
     : `Choose ${count} different audiences yourself and write one variant for each.`;
   const guide = await accountGuide();
@@ -352,24 +354,23 @@ export function mountVariants(app) {
 }
 
 // ---- Daily drops: the same audiences, once styled for Instagram and once for TikTok ----
+// texts = the on-screen texts she approved: one copy each, plus always one copy without any text.
 // Returns { ig: [items], tt: [items] } once everything is rendered (job.variants holds the state).
-export async function buildPlatformCopies(job, req, srcPath, audiences, notes = '', twist = '') {
+export const NO_TEXT = 'No text';
+export async function buildPlatformCopies(job, req, srcPath, audiences, notes = '', twist = '', texts = []) {
   const info = await probe(srcPath);
   job.variants = { code: randomBytes(2).toString('hex').toUpperCase(), busy: true, step: 'writing hooks', error: null, summary: '',
     src: { path: srcPath, ...info }, srcUrl: fileUrl(req, registerFile(srcPath, job.id)), items: [], counter: 0, notes, twist };
   const T = job.variants;
-  const out = {};
+  const out = {}, all = ['', ...texts], who = all.map((t, i) => (t ? audiences[(i - 1) % audiences.length] || '' : NO_TEXT));
   for (const platform of ['ig', 'tt']) {
-    let list;
+    let written = [];
     try {
-      const copy = await writeCopy(T.src, job.dir, audiences, audiences.length || 4, { notes, platform });
+      const copy = await writeCopy(T.src, job.dir, who, all.length, { notes, platform, texts: all });
       T.summary = T.summary || copy.summary || '';
-      list = (copy.variants || []).slice(0, audiences.length || 4);
-    } catch (e) {
-      T.error = e.message;
-      list = (audiences.length ? audiences : DEFAULT_AUDIENCES.slice(0, 4)).map((a) => ({ audience: a, hook: '', caption: '', hashtags: [] }));
-    }
-    out[platform] = newItems(T, list.map((c) => ({ ...c, platform })), true, platform);
+      written = copy.variants || [];
+    } catch (e) { T.error = e.message; }                  // the approved texts still go on, only captions are missing
+    out[platform] = newItems(T, all.map((hook, i) => ({ caption: '', hashtags: [], ...written[i], hook, audience: who[i], platform })), true, platform);
     T.items.push(...out[platform]);
   }
   T.step = 'rendering';

@@ -116,6 +116,9 @@
   .bub { border-radius:12px; padding:9px 12px; margin:8px 0; font-size:15px; overflow-wrap:anywhere; background:#0e121a; border:1px solid var(--line); } .bub.me { margin-left:15%; background:#1b2332; }
   .tag { font-size:11px; font-weight:800; padding:2px 8px; border-radius:99px; background:var(--acc); color:#07101f; margin-left:4px; }
   .vitem label { margin-top:8px; } .vitem textarea { min-height:0; font-size:16px; }
+  .refs { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:8px; } .refs img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:#1a202c; display:block; }
+  .refs div { font-size:12px; line-height:1.35; } .prompt { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; background:#151a24; border-radius:8px; padding:10px; margin-top:6px; }
+  .vitem h4 { margin:18px 0 2px; font-size:15px; }
   .vitem { background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; }
   .vitem video { width:100%; max-height:60vh; border-radius:10px; background:#000; display:block; }
   .vbadge { display:inline-block; background:var(--acc, #7c5cff); color:#fff; border-radius:999px; padding:2px 9px; font-size:12px; font-weight:700; margin-right:6px; }
@@ -178,7 +181,7 @@
 </div>
 <div class="card m-daily" id="d2">
   <div class="step">Settings for each video</div>
-  <label>Audiences <small>one copy each, for Instagram and for TikTok</small></label>
+  <label>Audiences <small>the texts are aimed at these, you also always get one copy without text</small></label>
   <div class="chips" id="dAudChips"></div>
   <label>Quality</label>
   <div class="chips" id="dResChips"></div>
@@ -1645,25 +1648,48 @@ $('dExplore').onclick = async () => {
 $('dReview').checked = store.get('daily_review', '1') === '1';
 $('dReview').onchange = () => store.set('daily_review', $('dReview').checked ? '1' : '0');
 // ---- the twist, editable before anything is paid for ----
-const TWIST = [['guy', 'The guy'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color for something already there (optional)'], ['story', 'What the text on screen is about']];
+const TWIST = [['her', 'Who becomes your model'], ['other', 'The other person in the video'], ['guy', 'Who they turn into'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color for something already there (optional)']];
 const dEdit = {};   // what was typed per video, so a refresh never loses it
-const twistVal = (x, k) => dEdit[x.id]?.[k] ?? x.twist?.[k] ?? '';
+const twistVal = (x, k) => dEdit[x.id]?.[k] ?? (k === 'texts' ? (x.texts || []).join('\n\n') : x.twist?.[k]) ?? '';
+const dBody = (x) => ({ id: x.id, twist: Object.fromEntries(TWIST.map(([k]) => [k, twistVal(x, k)])), texts: twistVal(x, 'texts') });
+const dBusy = {};   // videos the AI is changing right now
+const refsHtml = (x) => `<div class="refs">${(x.refs || []).map((r, i) => `<div><img src="${esc(r.thumb)}" alt="${esc(r.name)}" loading="lazy"><b>Image ${i + 1}</b><br>${esc(r.use)}<br><span class="status">${esc(r.name)}</span></div>`).join('')}</div>`;
+// Swap in the new state of one video and draw it again.
+function dTake(x) { const i = D.drops.findIndex((d) => d.id === x.id); if (i >= 0) D.drops[i] = x; dSig = ''; renderD(); }
 function twistHtml(x) {
   return `${x.twistWhy ? `<div class="why">${esc(x.twistWhy)}</div>` : ''}<div class="status">${x.brain ? `🧠 Based on ${x.brain} of your own reels` : '🧠 Not based on your reels yet, they are not analyzed'}</div>
-    <div class="why" style="margin-top:12px"><b>In the render</b><br>Your model, plus the changes below. Nothing is added to the scene.</div>${TWIST.filter(([k]) => k !== 'guy' || x.hasGuy).map(([k, label]) => `${k === 'story' ? '<div class="why" style="margin-top:12px"><b>After the render, with editing</b><br>Each copy gets its own text, caption and edits.</div>' : ''}<label>${label}<textarea rows="3" maxlength="260" data-tw="${k}" data-id="${x.id}">${esc(twistVal(x, k))}</textarea></label>`).join('')}
-    <div class="status">Empty a box to leave that part alone.</div>
-    <div class="links"><button data-render="${x.id}">🎬 Render, about $${Number(x.estimate).toFixed(2)}</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`;
+    <h4>Tell the AI what to change</h4>
+    ${(x.asks || []).length ? `<div class="why">You: ${esc(x.asks.at(-1))}</div>` : ''}${x.reply ? `<div class="status ok">${esc(x.reply)}</div>` : ''}
+    <textarea rows="2" maxlength="500" data-tw="ask" data-id="${x.id}" aria-label="Tell the AI what to change" placeholder="e.g. the main person is the one on the left, or: swap the guy for a girl">${esc(dEdit[x.id]?.ask || '')}</textarea>
+    <div class="links"><button data-fix="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>${dBusy[x.id] ? '<span class="spin"></span>Changing the plan, about 20 seconds…' : '✨ Fix the plan (free)'}</button></div>
+    <h4>Photos it will use</h4>${refsHtml(x)}
+    <h4>Changes in the render</h4><div class="status">Only people and clothes. Empty a box to leave that part alone.</div>${TWIST.filter(([k]) => x.hasGuy || (k !== 'guy' && k !== 'other')).map(([k, label]) => `<label>${label}<textarea rows="3" maxlength="260" data-tw="${k}" data-id="${x.id}">${esc(twistVal(x, k))}</textarea></label>`).join('')}
+    <h4>Texts to split test</h4><div class="status">One copy per line, added after the render. You also always get one copy without any text.</div>
+    <textarea rows="15" data-tw="texts" data-id="${x.id}" aria-label="Texts to split test, one per line">${esc(twistVal(x, 'texts'))}</textarea>
+    <h4>Final prompt for Wan 3.0</h4><div class="status">Updates when you change something above.</div><div class="prompt">${esc(x.prompt)}</div>
+    <div class="links"><button data-render="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>🎬 Render, about $${Number(x.estimate).toFixed(2)}</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`;
 }
 const typingTwist = () => Boolean(document.activeElement?.dataset.tw);
 function wireTwists() {
   $('dDrops').querySelectorAll('[data-tw]').forEach((t) => {
     t.oninput = () => { (dEdit[t.dataset.id] ||= {})[t.dataset.tw] = t.value; };
     t.onblur = () => setTimeout(() => { if (!typingTwist()) renderD(); }, 300);
+    if (t.dataset.tw !== 'ask') t.onchange = async () => {            // save it, so the prompt below follows
+      const x = D.drops.find((d) => d.id === t.dataset.id), sent = dBody(x);
+      try { const now = await dApi('/edit', sent); if (dBusy[x.id]) return; if (!typingTwist()) dTake(now); else Object.assign(D.drops.find((d) => d.id === x.id), now); } catch (e) { if (!dBusy[x.id]) alert(e.message); }
+    };
+  });
+  $('dDrops').querySelectorAll('[data-fix]').forEach((b) => b.onclick = async () => {
+    const x = D.drops.find((d) => d.id === b.dataset.fix), text = (dEdit[x.id]?.ask || '').trim();
+    if (!text) { b.closest('.vitem').querySelector('[data-tw=ask]').focus(); return; }
+    dBusy[x.id] = true; document.activeElement?.blur(); dSig = ''; renderD();
+    try { const now = await dApi('/fix', { ...dBody(x), text }); delete dEdit[x.id]; delete dBusy[x.id]; dTake(now); }
+    catch (e) { delete dBusy[x.id]; dSig = ''; renderD(); alert(e.message); }
   });
   $('dDrops').querySelectorAll('[data-render]').forEach((b) => b.onclick = async () => {
     const x = D.drops.find((d) => d.id === b.dataset.render); b.disabled = true;
     document.activeElement?.blur();        // phones keep the text box focused, which would hold back the refresh
-    try { await dApi('/render', { id: x.id, twist: Object.fromEntries(TWIST.map(([k]) => [k, twistVal(x, k)])) }); dLoad(); } catch (e) { alert(e.message); b.disabled = false; }
+    try { await dApi('/render', dBody(x)); dLoad(); } catch (e) { alert(e.message); b.disabled = false; }
   });
   $('dDrops').querySelectorAll('[data-drop-x]').forEach((b) => b.onclick = async () => {
     document.activeElement?.blur();
@@ -1697,13 +1723,14 @@ $('dFind').onclick = async () => {
 $('dNoText').checked = store.get('daily_notext', '1') === '1';
 $('dNoText').onchange = () => store.set('daily_notext', $('dNoText').checked ? '1' : '0');
 // ---- one pick ----
+const dHas = (p) => D.drops.some((x) => x.pickId === p.id && x.status !== 'error');   // gone after an app restart, then it can be made again
 const pickHtml = (p) => `<div class="pick">
     ${p.thumb ? `<img src="${esc(p.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="noimg">🎬</div>'}
     <div><b>${esc(p.concept || p.creator || p.platform)}</b>${p.isNew ? '<span class="tag">NEW</span>' : ''}
       <div class="stats">${p.concept ? esc(p.creator) + ' · ' : ''}👁 ${kfmt(p.views)} · ❤️ ${kfmt(p.likes)} · 💬 ${kfmt(p.comments)}${p.shares != null ? ' · ↗ ' + kfmt(p.shares) : ''}${p.ageHours != null ? ' · ' + (p.ageHours < 48 ? Math.round(p.ageHours) + 'h' : Math.round(p.ageHours / 24) + ' days') + ' old' : ''}${p.creatorAvg && p.views ? ' · ' + (p.views / p.creatorAvg).toFixed(1) + '× their usual' : ''}</div>
       <div class="why">${esc(p.why)}${p.twist ? `<br><b>Twist:</b> ${esc(p.twist)}` : ''}${p.hook ? `<br><b>Hook idea:</b> ${esc(p.hook)}` : ''}${p.caption ? `<br><b>Caption idea:</b> ${esc(p.caption)}` : ''}</div>
       <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">▶ Watch</a>
-        <button data-make="${p.id}" ${p.madeAt ? 'disabled' : ''}>${p.madeAt ? '✓ Made' : '✅ Make it'}</button>
+        <button data-make="${p.id}" ${dHas(p) ? 'disabled' : ''}>${dHas(p) ? '✓ Below' : p.madeAt ? '↻ Make it again' : '✅ Make it'}</button>
         <button data-drop-pick="${p.id}" aria-label="Remove this pick">✕</button></div></div></div>`;
 function wirePicks(box) {
   box.querySelectorAll('[data-make]').forEach((b) => b.onclick = () => dMake({ pickId: b.dataset.make }));
@@ -1720,7 +1747,7 @@ function renderD() {
   setStatus('dBrain', B.running ? `🧠 Still analyzing your reels, ${B.toWatch} to go. Better results when it is done.`
     : B.reels && B.full ? `🧠 Using what it learned from ${B.reels} of your reels.`
     : `🧠 ${B.reels ? 'It has not learned your outfits and characters yet' : 'It has not learned from your reels yet'}. Open the <a href="/insta.html">Reel tracker</a> and tap Analyze all reels first.`);
-  const sig = JSON.stringify([D.picks, dAud, dRes, D.drops.map((x) => [x.id, x.status, x.step, x.items.map((i) => i.status)])]);
+  const sig = JSON.stringify([D.picks, dAud, dRes, D.drops.map((x) => [x.id, x.status, x.step, x.prompt, x.texts, x.items.map((i) => i.status)])]);
   if (sig === dSig || typingTwist()) return; dSig = sig;
   const all = [...new Set([...dAud, ...(D.audiences || [])])];
   $('dAudChips').innerHTML = all.map((a) => `<button class="chip${dAud.includes(a) ? ' on' : ''}" data-a="${esc(a)}">${esc(a)}</button>`).join('');
@@ -1730,19 +1757,19 @@ function renderD() {
   });
   $('dResChips').innerHTML = ['480p','720p','1080p'].map((r) => `<button class="chip${r === dRes ? ' on' : ''}" data-r="${r}">${r} · ~$${(PRICES[r] * 15).toFixed(2)} max</button>`).join('');
   $('dResChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { dRes = b.dataset.r; store.set('daily_res', dRes); renderD(); });
-  setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, guy's build <b>${esc(D.pins.guy)}</b> (only when a guy is in the video). You see every change before you pay. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
+  setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, guy's build <b>${esc(D.pins.guy)}</b> (only when a guy is in the video). You see the photos, the prompt and every text before you pay. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
   $('dPicks').innerHTML = D.picks.map(pickHtml).join('');
   wirePicks($('dPicks'));
   if (dHist.length) renderChat();
   $('dDrops').innerHTML = D.drops.length ? D.drops.map((x) => {
     const n = x.items.length, done = x.items.filter((i) => i.status === 'done').length;
-    return `<div class="vitem"><div class="meta">${new Date(x.startedAt).toLocaleTimeString()}${x.outfit ? ' · outfit: ' + esc(x.outfit) : ''}${x.cost ? ' · $' + x.cost : ''}${x.hasGuy ? ' · 👨 guy' : ''}</div>
+    return `<div class="vitem"><div class="meta">${new Date(x.startedAt).toLocaleTimeString()}${x.outfit ? ' · outfit: ' + esc(x.outfit) : ''}${x.cost ? ' · $' + x.cost : ''}${x.hasGuy ? ' · 2 people' : ''}</div>
       ${x.summary ? `<div class="why">${esc(x.summary)}</div>` : ''}
       ${x.status === 'error' ? `<div class="status err">❌ ${esc(x.error)}</div>`
         : x.status === 'done' ? `<div class="status ok">✅ Ready: ${done} copies</div>`
         : x.status === 'review' ? twistHtml(x)
         : `<div class="status"><span class="spin"></span>${esc(x.step)}${n ? ` (${done} of ${n} copies)` : ''}…</div>`}
-      ${x.status !== 'review' && x.twist && TWIST.some(([k]) => x.twist[k]) ? `<details><summary>What was changed</summary>${TWIST.filter(([k]) => x.twist[k]).map(([k, l]) => `<div class="why"><b>${l}:</b> ${esc(x.twist[k])}</div>`).join('')}</details>` : ''}
+      ${x.status !== 'review' && x.twist && TWIST.some(([k]) => x.twist[k]) ? `<details><summary>What was changed</summary>${TWIST.filter(([k]) => x.twist[k]).map(([k, l]) => `<div class="why"><b>${l}:</b> ${esc(x.twist[k])}</div>`).join('')}${refsHtml(x)}<div class="prompt">${esc(x.prompt)}</div></details>` : ''}
       ${x.video ? `<video class="result" src="${x.video}" playsinline controls loop preload="metadata"></video>` : ''}
       <div class="links">
         ${x.igZip ? `<a href="${saveLink(x.igZip)}">📁 Instagram folder</a>` : ''}
@@ -1755,7 +1782,7 @@ function renderD() {
 async function dMake(body) {
   const removeText = $('dNoText').checked, review = $('dReview').checked;
   const auds = dAud.length ? dAud : D.audiences.slice(0, 4);
-  if (!review && !confirm(`Make this video?\n\nWan 3.0 ${dRes}, up to about $${(PRICES[dRes] * 15).toFixed(2)} (15 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen ${auds.length} audience copies x Instagram + TikTok (free).`)) return;
+  if (!review && !confirm(`Make this video?\n\nWan 3.0 ${dRes}, up to about $${(PRICES[dRes] * 15).toFixed(2)} (15 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen one copy without text and 5 or more with different texts, for Instagram + TikTok (free).`)) return;
   try { await dApi('/make', { ...body, audiences: auds, resolution: dRes, removeText, review }); dLoad(); $('d3').scrollIntoView({ behavior: 'smooth' }); }
   catch (e) { alert(e.message); }
 }
