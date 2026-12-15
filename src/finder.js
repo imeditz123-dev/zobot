@@ -6,7 +6,7 @@
 import { tracker } from './insta.js';
 import { askGemini, askWeb, playbookText } from './playbook.js';
 import { MAX_VIEWS, closeLook, each, outlier, readCreator, scroll, warm } from './scroll.js';
-
+import { goodCover } from './twist.js';
 
 const HOUR = 3600_000, DAY = 24 * HOUR;
 const SCAN_EVERY = 6 * HOUR, MAX_CREATORS = 40, PER_CREATOR = 30, MAX_AGE = 30 * DAY;
