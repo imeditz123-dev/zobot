@@ -17,8 +17,6 @@ First check it, then plan a twist. She never copies a video one to one: she keep
 it work, and changes a few things so it feels new and makes people stop and comment.
 
 Check:
-- unsafe: true if anyone who could be under 18 appears, or it is set in a school, or school uniforms or students are
-  shown. When unsure about age, say true. unsafeReason: short reason when unsafe.
 - hasGuy: true if a man is a main or important person (not a tiny background figure). womanMain: true if a woman is the main person.
 - summary: one sentence on what the frames really show and why it grabs attention. Only what you can see.
 
