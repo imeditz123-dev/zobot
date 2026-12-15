@@ -10,6 +10,7 @@ import { randomBytes, createHmac } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { db } from './db.js';
 import { notify } from './alerts.js';
+import { analyzeBatch, analyzeCaption, freeSummary, scoreReel, selectForAuto, MAX_VISION_PER_RUN } from './insta-analyze.js';
 
 const APP_ID = () => (process.env.META_APP_ID || '').trim();
 const APP_SECRET = () => (process.env.META_APP_SECRET || '').trim();
@@ -20,9 +21,10 @@ const BUCKET = 'insta-private', STATE_FILE = 'state.json';
 const LOCAL_FILE = process.env.INSTA_STATE_FILE || '';      // tests only: keep state on disk
 const HOUR = 3600_000, DAY = 24 * HOUR;
 const REFRESH_MS = 3 * HOUR, MAX_REELS = 300, MAX_POINTS = 40;
+const AUTO_MS = 6 * HOUR, AUTO_VISION = Math.min(4, MAX_VISION_PER_RUN);   // background AI notes: small batches
 
 // ---------------------------------------------------------------- state
-const blank = () => ({ auth: null, accounts: [], reels: {}, lastRefresh: 0, lastError: '', warned: '' });
+const blank = () => ({ auth: null, accounts: [], reels: {}, lastRefresh: 0, lastError: '', warned: '', lastAuto: 0, lastAnalysis: null });
 let S = blank();
 let loading = null, loaded = false;
 
@@ -242,23 +244,57 @@ function speed(r, now) {   // views per hour over roughly the last day
   if (from) return Math.max(0, (last[1] - from[1]) / ((last[0] - from[0]) / HOUR));
   return now - r.posted < 3 * DAY ? last[1] / Math.max(1, (last[0] - r.posted) / HOUR) : 0;
 }
+// "Usual" = the middle reel of that account, using reels at least 2 days old.
+function usualViews(now = Date.now()) {
+  const all = Object.values(S.reels);
+  return Object.fromEntries(S.accounts.map((a) => [a.id, median(all.filter((r) => r.account === a.id && now - r.posted > 2 * DAY && r.stats.views != null).map((r) => r.stats.views))]));
+}
 function view() {
   const now = Date.now();
   const all = Object.values(S.reels);
-  // "Usual" = the middle reel of that account, using reels at least 2 days old.
-  const usual = Object.fromEntries(S.accounts.map((a) => [a.id, median(all.filter((r) => r.account === a.id && now - r.posted > 2 * DAY && r.stats.views != null).map((r) => r.stats.views))]));
+  const usual = usualViews(now);
   const name = Object.fromEntries(S.accounts.map((a) => [a.id, a.username]));
   const reels = all.filter((r) => name[r.account]).map((r) => {
     const { views, reach, shares = 0, saves = 0 } = r.stats;
+    // Scored from the newest numbers every time. Reels under 2 days old are still climbing, so no score yet.
+    const m = views != null && usual[r.account] && now - r.posted > 2 * DAY ? scoreReel(r, usual[r.account]) : null;
+    const notes = r.analysis?.vision;
     return { id: r.id, account: name[r.account], caption: r.caption, url: r.url, thumb: r.thumb, posted: r.posted, label: r.label, err: r.err,
       ...r.stats, perHour: Math.round(speed(r, now)), times: usual[r.account] && views != null ? +(views / usual[r.account]).toFixed(1) : null,
-      sharePct: reach ? +(((shares + saves) / reach) * 100).toFixed(2) : null };
+      sharePct: reach ? +(((shares + saves) / reach) * 100).toFixed(2) : null,
+      score: m?.score ?? null, tier: m?.tier ?? null, summary: notes?.overall || (m ? freeSummary(m, analyzeCaption(r.caption)) : ''),
+      hasNotes: Boolean(notes), notesError: r.analysis?.error || '' };
   }).sort((a, b) => b.posted - a.posted);
   const groups = {};
   for (const r of reels) if (r.label && r.views != null) (groups[r.label] ||= []).push(r);
   const labels = Object.entries(groups).map(([label, rs]) => ({ label, count: rs.length, medianViews: Math.round(median(rs.map((r) => r.views))),
     medianShare: +median(rs.map((r) => r.sharePct || 0)).toFixed(2) })).sort((a, b) => b.medianViews - a.medianViews);
   return { accounts: S.accounts.map((a) => ({ username: a.username, followers: a.followers, usual: Math.round(usual[a.id]) })), reels, labels };
+}
+
+// ---------------------------------------------------------------- analysis
+let analyzing = null;   // { startedAt, id } while running. Memory only, so a restart cannot leave it stuck on.
+// Meta gives the video file of your own reels. The link is short lived, so ask right before downloading.
+async function videoUrl(reel) {
+  const acc = S.accounts.find((a) => a.id === reel.account);
+  return acc ? (await graph(reel.id, { fields: 'media_url' }, acc.token)).media_url || '' : '';
+}
+async function analyze(reels, { maxVision, force = false, auto = false, id = '' } = {}) {
+  if (analyzing) return;
+  analyzing = { startedAt: Date.now(), id };
+  let result;
+  try {
+    result = await analyzeBatch(reels, usualViews(), { maxVision, force, videoUrl,
+      // Look the reel up again: a stats refresh may have replaced the object in the meantime.
+      onResult: async (reelId, analysis, usedVision) => {
+        if (!S.reels[reelId]) return;
+        S.reels[reelId].analysis = analysis;
+        if (usedVision) await save().catch((e) => console.warn(`[insta] ${e.message}`));
+      } });
+  } catch (e) { result = { vision: 0, errors: 1, lastError: e.message.slice(0, 260) }; }
+  finally { analyzing = null; }
+  S.lastAnalysis = { at: Date.now(), auto, id, ...result };
+  await save();
 }
 
 // ---------------------------------------------------------------- routes
@@ -269,7 +305,25 @@ export function mountInsta(app) {
   };
   app.get('/api/insta/state', wrap(async (req, res) => {
     res.json({ configured: Boolean(APP_ID() && APP_SECRET()), connected: S.accounts.length > 0, redirectUri: redirectUri(req),
-      lastRefresh: S.lastRefresh, lastError: S.lastError, refreshing: Boolean(refreshing), ...view() });
+      lastRefresh: S.lastRefresh, lastError: S.lastError, refreshing: Boolean(refreshing), analyzing, lastAnalysis: S.lastAnalysis, ...view() });
+  }));
+  const findReel = (id) => (Object.hasOwn(S.reels, String(id)) ? S.reels[String(id)] : null);
+  // AI notes for one reel, only sent when opened so the list stays small.
+  app.get('/api/insta/notes', wrap(async (req, res) => {
+    const v = findReel(req.query.id)?.analysis?.vision;
+    if (!v) return res.status(404).json({ error: 'no AI notes for this reel yet' });
+    res.json(v);
+  }));
+  // { } = best reels first. { id } = that one reel, even if it did badly. Runs in the background.
+  app.post('/api/insta/analyze', wrap(async (req, res) => {
+    if (!S.accounts.length) return res.status(400).json({ error: 'connect Instagram first' });
+    if (analyzing) return res.json({ started: false });
+    const id = req.body?.id ? String(req.body.id) : '';
+    const one = id ? findReel(id) : null;
+    if (id && !one) return res.status(404).json({ error: 'reel not found' });
+    if (one && one.stats.views == null) return res.status(400).json({ error: 'this reel has no stats yet' });
+    analyze(one ? [one] : Object.values(S.reels), one ? { id, force: true, maxVision: 1 } : {}).catch((e) => console.warn(`[insta] analyze: ${e.message}`));
+    res.json({ started: true });
   }));
   // Password-protected: only someone with the dashboard password can start a connection.
   app.post('/api/insta/connect', wrap(async (req, res) => {
@@ -322,6 +376,11 @@ export function mountInsta(app) {
     const tick = async () => {
       await load();
       if (S.accounts.length && Date.now() - S.lastRefresh > REFRESH_MS) await refresh();
+      if (S.accounts.length && !analyzing && Date.now() - S.lastAuto > AUTO_MS) {
+        S.lastAuto = Date.now();
+        const ready = selectForAuto(Object.values(S.reels));
+        if (ready.length) await analyze(ready, { auto: true, maxVision: AUTO_VISION });
+      }
     };
     setInterval(() => tick().catch((e) => console.warn(`[insta] ${e.message}`)), 10 * 60_000).unref();
   }

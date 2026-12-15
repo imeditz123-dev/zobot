@@ -658,7 +658,7 @@ setInterval(async () => {
 // ================================================================ routes
 export const _forTests = { makeJob, finishGen };
 // Shared with the TikTok Shop section (src/shop.js): same jobs, downloader, file serving and cleaner.
-export const core = { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe,
+export const core = { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe, getCookiesPath,
   getEncoderArgs, processDownload, finishGen, WORK_ROOT, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, PRICE_PER_SEC };
 
 export function mountRecreate(app) {

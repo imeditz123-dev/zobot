@@ -29,6 +29,8 @@
   .nums { display:flex; flex-wrap:wrap; gap:4px 14px; margin:8px 0; font-size:13px; color:var(--mut); } .nums b { color:var(--txt); font-size:15px; }
   .reel input { width:100%; font-size:16px; padding:8px 10px; }
   table { width:100%; border-collapse:collapse; font-size:14px; } th { text-align:left; color:var(--mut); font-weight:600; } td,th { padding:6px 4px; border-bottom:1px solid var(--line); }
+  .ai { font-size:13px; margin:0 0 8px; } .ai button { padding:10px 12px; font-size:13px; margin-top:8px; }
+  .notes { background:#0e121a; border-radius:11px; padding:10px 12px; margin-top:8px; overflow-wrap:anywhere; } .notes p, .notes ul { margin:2px 0 10px; } .notes ul { padding-left:18px; }
   .hidden { display:none !important; }
 </style>
 </head>
@@ -51,11 +53,12 @@
 <div id="main" class="hidden">
   <div class="card"><div id="accs"></div>
     <div class="row" style="margin-top:10px"><span class="mut" id="when"></span>
-      <span class="row"><button class="sec" id="re" type="button">Refresh</button><button class="sec" id="off" type="button">Disconnect</button></span></div></div>
+      <span class="row"><button id="an" type="button">Analyze best reels</button><button class="sec" id="re" type="button">Refresh</button><button class="sec" id="off" type="button">Disconnect</button></span></div>
+    <div class="mut" id="anS" role="status" style="margin-top:8px"></div></div>
   <div class="card hidden" id="lab"><h2>What's winning by label</h2><div id="labT"></div></div>
   <div class="row"><select id="sort" aria-label="Sort reels">
     <option value="posted">Newest</option><option value="perHour">Moving fastest now</option><option value="times">Biggest vs usual</option>
-    <option value="views">Most views</option><option value="sharePct">Most shared + saved</option></select>
+    <option value="views">Most views</option><option value="sharePct">Most shared + saved</option><option value="score">Best score</option></select>
     <select id="acc" aria-label="Account"><option value="">All accounts</option></select></div>
   <div id="list"></div>
 </div>
@@ -63,6 +66,8 @@
 <script>
 const $ = (i) => document.getElementById(i);
 let D = null;
+const notes = {}, open = new Set();   // AI notes already loaded, and which reels show them
+const TIER = { top: 'Top', good: 'Good', average: 'Average', weak: 'Weak' };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const n = (v) => v == null ? 'n/a' : Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
 const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 60 ? m + ' min' : m < 2880 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' days'; };
@@ -83,7 +88,28 @@ async function load() {
   if (!D.configured) say('META_APP_ID and META_APP_SECRET are not set on this server yet.', 'err');
   if (D.connected) render();
 }
+function notesHtml(v) {
+  const p = (t, x) => x ? `<b>${t}</b><p>${esc(x)}</p>` : '';
+  const ul = (t, xs) => xs?.length ? `<b>${t}</b><ul>${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  return `<div class="notes">${p(`Hook, ${esc(v.hookScore)} out of 10`, v.hook)}${p('What happens', v.story)}${ul('What worked', v.strengths)}${ul('What to fix', v.weaknesses)}${
+    p('Why people leave', v.retentionRisks)}${ul('Ideas to try', v.copyIdeas)}${p('Pacing', v.pacing)}${p('Look', v.visualStyle)}${p('Face', v.face)}${p('Text on screen', v.onScreenText)}</div>`;
+}
+function aiHtml(r) {
+  const mine = D.analyzing?.id === r.id, shown = open.has(r.id) && notes[r.id];
+  const btn = r.hasNotes ? `<button class="sec" type="button" data-notes="${esc(r.id)}" aria-expanded="${Boolean(shown)}">${shown ? 'Hide AI notes' : 'Show AI notes'}</button>`
+    : r.views == null ? '' : `<button class="sec" type="button" data-ai="${esc(r.id)}" ${D.analyzing ? 'disabled' : ''}>${mine ? 'Watching this reel...' : 'Analyze this reel'}</button>`;
+  return `<div class="ai">${r.summary && !shown ? `<div class="mut">${esc(r.summary.length > 220 ? r.summary.slice(0, 220) + '...' : r.summary)}</div>` : ''}${
+    r.notesError ? `<div class="mut">AI could not watch this reel: ${esc(r.notesError)}</div>` : ''}${btn}${shown ? `<p class="mut">${esc(r.summary)}</p>` + notesHtml(notes[r.id]) : ''}</div>`;
+}
+function analysisLine() {
+  if (D.analyzing) return D.analyzing.id ? 'AI is watching one reel. This takes about a minute.' : 'AI is watching your best reels. This can take a few minutes.';
+  const a = D.lastAnalysis;
+  if (!a) return 'AI watches your best reels and explains why they worked. Reels over a week old are also checked on their own.';
+  const why = a.quotaHit ? ' Gemini ran out of credits or hit its limit, so it stopped early.' : a.errors ? ` ${a.errors} could not be watched.` : a.vision ? '' : ' No top or good reels are waiting for notes.';
+  return `Last AI check ${ago(a.at)} ago: ${a.vision} ${a.vision === 1 ? 'reel' : 'reels'} watched.${why}`;
+}
 function render() {
+  $('an').disabled = Boolean(D.analyzing); $('anS').textContent = analysisLine();
   $('accs').innerHTML = D.accounts.map((a) => `<div><b>@${esc(a.username)}</b> <span class="mut">${n(a.followers)} followers, usual reel ${n(a.usual)} views</span></div>`).join('');
   $('when').textContent = D.refreshing ? 'Updating now...' : D.lastRefresh ? `Updated ${ago(D.lastRefresh)} ago` : 'Not updated yet';
   if (D.lastError) say(D.lastError, 'err');
@@ -96,11 +122,13 @@ function render() {
   const rs = D.reels.filter((r) => !who || r.account === who).sort((a, b) => (b[k] ?? -1) - (a[k] ?? -1));
   $('list').innerHTML = rs.map((r) => {
     const b = r.times == null ? '' : `<span class="badge ${r.times >= 3 ? 'hot' : r.times >= 1.5 ? 'up' : ''}">${r.times}x usual</span>`;
+    const t = r.tier ? `<span class="badge ${r.tier === 'top' ? 'hot' : r.tier === 'good' ? 'up' : ''}">${TIER[r.tier]}, ${r.score}/100</span>` : '';
     return `<div class="card reel"><a href="${esc(r.url)}" target="_blank" rel="noopener">${r.thumb ? `<img src="${esc(r.thumb)}" alt="Open reel" loading="lazy" referrerpolicy="no-referrer">` : '<div class="ph"></div>'}</a>
-      <div><div class="row"><span class="mut">@${esc(r.account)}, ${ago(r.posted)} ago</span>${b}</div><div class="cap">${esc(r.caption || 'No caption')}</div>
+      <div><div class="row"><span class="mut">@${esc(r.account)}, ${ago(r.posted)} ago</span><span>${b} ${t}</span></div><div class="cap">${esc(r.caption || 'No caption')}</div>
       <div class="nums"><span><b>${n(r.views)}</b> views</span><span><b>${n(r.perHour)}</b>/hour</span><span><b>${n(r.reach)}</b> reach</span><span><b>${n(r.shares)}</b> shares</span><span><b>${n(r.saves)}</b> saves</span>${
         r.watchMs != null ? `<span><b>${(r.watchMs / 1000).toFixed(1)}s</b> watched</span>` : ''}${r.skip != null ? `<span><b>${+r.skip.toFixed(1)}%</b> skipped</span>` : ''}</div>
       ${r.err ? `<div class="mut">${esc(r.err)}</div>` : ''}
+      ${aiHtml(r)}
       <input data-id="${esc(r.id)}" list="labels" maxlength="40" value="${esc(r.label)}" placeholder="Label (audience or hook)" aria-label="Label for this reel"></div></div>`;
   }).join('') || `<p class="mut">${D.refreshing ? 'Reading your reels...' : 'No reels found yet.'}</p>`;
 }
@@ -108,7 +136,25 @@ const act = (fn) => async (e) => { e?.preventDefault?.(); try { await fn(e); } c
 $('login').onsubmit = act(async () => { localStorage.setItem('recreate_pass', $('pass').value); say(''); await load(); });
 $('go').onclick = act(async () => { location.href = (await api('connect', {})).url; });
 $('copy').onclick = act(async () => { await navigator.clipboard.writeText(D.redirectUri); say('Copied', 'ok'); });
-async function poll() { await load(); if (D.refreshing) setTimeout(() => poll().catch((e) => say(e.message, 'err')), 4000); }
+let timer = null;
+async function poll() {
+  clearTimeout(timer);
+  // Do not redraw the list while a label is being typed.
+  if (!D || !document.activeElement?.dataset.id) await load();
+  clearTimeout(timer);
+  if (D.refreshing || D.analyzing) timer = setTimeout(() => poll().catch((e) => say(e.message, 'err')), 5000);
+}
+const startAi = async (id) => { const r = await api('analyze', id ? { id } : {}); say(r.started ? '' : 'Already analyzing, give it a moment'); await poll(); };
+$('an').onclick = act(() => startAi(''));
+$('list').addEventListener('click', act(async (e) => {
+  const { ai, notes: id } = e.target.dataset;
+  if (ai) return startAi(ai);
+  if (!id) return;
+  if (open.has(id)) open.delete(id);
+  else { notes[id] = await api('notes?id=' + encodeURIComponent(id)); open.add(id); }
+  render();
+  $('list').querySelector(`[data-notes="${CSS.escape(id)}"]`)?.focus();
+}));
 $('re').onclick = act(async () => { const r = await api('refresh', {}); say(r.started ? '' : 'Already up to date'); await poll(); });
 $('off').onclick = act(async () => { if (!confirm('Disconnect Instagram? Your saved stats stay.')) return; await api('disconnect', {}); await load(); });
 $('sort').onchange = $('acc').onchange = render;
