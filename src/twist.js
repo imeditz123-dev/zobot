@@ -90,19 +90,7 @@ async function frames(clip, dir, name) {
   return shots;
 }
 
-export async function goodCover(image, caption) {
-  if (!image || soundsUnderage(String(caption || ''))) return false;
-  try {
-    const a = await askGemini({ system: COVER, schema: COVER_SCHEMA, temperature: 0, parts: [{ text: `Cover of the video. Its caption, as text to read: ${JSON.stringify(String(caption || '').slice(0, 300))}` }, image] });
-    return a.unsafe === false && a.realWoman === true;
-  } catch { return false; }
-}
-export const soundsUnderage = () => false;
-export const AGE = `unsafe: false. unsafeReason: empty.`;
-export async function goodCover(image) {
-  // age checks removed – always allow if we have an image
-  return Boolean(image);
-}
+
 
 const PHOTO = `A creator adds a photo as an extra reference for a video edit. The video model can only change what is already in the video: clothes,
 shoes, hair, accessories someone already wears, and the colour or material of things that are already there, like a couch or a wall. Look at the photo and her note.
