@@ -1026,8 +1026,8 @@ const imgList = (nums) => nums.length === 1 ? `Image ${nums[0]}` : `Images ${num
 const pickOffset = () => (mode === 'image' ? 1 : 0);
 // Same sentence as REMOVE_TEXT in src/daily.js.
 const CLEAN_LINE = () => mode === 'image'
-  ? 'Erase all on-screen text, captions, stickers, emojis and watermarks from Image 1 and fill in the real scene behind them, so it looks like a clean original photo.'
-  : 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish.';
+  ? 'Erase all on-screen text, captions, stickers, emojis and watermarks from Image 1 and fill in the real scene behind them, so it looks like a clean original photo. Add no new text, captions or emojis.'
+  : 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish. Add no new text, captions or emojis.';
 function simplePrompt() {
   const picks = selected.map((f) => library.find((i) => i.file === f)).filter(Boolean);
   const extra = $('extra').value.trim();
@@ -1644,7 +1644,7 @@ $('dExplore').onclick = async () => {
 $('dReview').checked = store.get('daily_review', '1') === '1';
 $('dReview').onchange = () => store.set('daily_review', $('dReview').checked ? '1' : '0');
 // ---- the twist, editable before anything is paid for ----
-const TWIST = [['guy', 'The guy'], ['lower', 'Her bottoms or shoes'], ['swap', 'Change in the scene'], ['story', 'New story for the text']];
+const TWIST = [['guy', 'The guy'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color or material for something in the scene (optional)'], ['story', 'New story for the text (added after the render)']];
 const dEdit = {};   // what was typed per video, so a refresh never loses it
 const twistVal = (x, k) => dEdit[x.id]?.[k] ?? x.twist?.[k] ?? '';
 function twistHtml(x) {

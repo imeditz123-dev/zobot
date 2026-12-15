@@ -39,14 +39,6 @@ const PINS = {
   lower: process.env.DAILY_PIN_LOWER || 'img 0627',
   guy: process.env.DAILY_PIN_GUY || 'img 0801',
 };
-const GUY_LOOKS = [
-  'a heavyset man with a round, chubby face, a scruffy beard and a big belly',
-  'a 6 foot 5 tall, muscular Black man with long dreadlocks',
-  'a tall, lanky man with a goofy grin, glasses and a buzz cut',
-  'a huge bodybuilder with a shaved head and a thick neck',
-  'a short, stocky older man with a balding head and a mustache',
-  'a tall tattooed man with a fade haircut and a gold chain',
-];
 
 // ---------------------------------------------------------------- state
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -146,7 +138,7 @@ async function pinned() {
 
 // ---------------------------------------------------------------- the Wan prompt
 // Same sentence as CLEAN_LINE in public/recreate.html.
-const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish.';
+const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish. Add no new text, captions or emojis.';
 export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuyRef, removeText }) {
   const s = [];
   s.push('Replace the woman in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.');
@@ -200,7 +192,6 @@ async function prepareDrop(d, req) {
     d.summary = chk.summary; d.hasGuy = chk.hasGuy; d.twistWhy = chk.why;
     if (chk.unsafe) throw new Error(`skipped: ${chk.unsafeReason || 'may show minors or a school setting'}`);
     d.twist = chk.twist;
-    if (d.hasGuy && !d.twist.guy) d.twist.guy = GUY_LOOKS[Math.floor(Math.random() * GUY_LOOKS.length)];
     d.clip = clip;
     d.duration = Math.max(2, Math.min(15, Math.round(clip.dur)));
     d.estimate = +(PRICE_PER_SEC[d.resolution] * d.duration).toFixed(2);

@@ -180,14 +180,16 @@ their cover image, and her message.
   a question. Never invent a video or a number.
 - Look for new concepts, not more of the same. Her own list of creators only shows her taste, so prefer videos marked NEW
   CREATOR and mix different kinds of ideas.
-- A good source has room for a twist: a man whose look can change, a prop or place that can be swapped, an outfit that
-  can stand out, or a moment that means something else once the text changes.
+- A good source has room for a twist: a man whose look can change, an outfit that can stand out, or a moment that means
+  something else once the text changes.
 - concept: the idea behind the video in a few words, without the original's details.
 - You only see the cover and the caption, not the video. Never state what happens in it as a fact when those do not show it.
 - twist: 1 or 2 short sentences with what to change in the existing footage. It is edited, not filmed again, so never
-  describe a new shoot, camera position or action. Mix from: a man with a very different look and an attention-grabbing
-  outfit, standout bottoms or shoes on her, one surprising object or place swap, a new story told by the text. The body
-  movements stay the same, so every change must work with them. Everyone stays fully dressed. Never use a real or famous
+  describe a new shoot, camera position or action. Nothing in it may have writing on it, like signs, printed shirts or a
+  phone showing something: the video is rendered without any text, and the hook is edited on afterwards. Only change what is already there: a man with
+  a very different look and an attention-grabbing outfit, or standout bottoms or shoes on her. Never add, remove or swap
+  objects or places. The other half of the twist is a new story told by the text on screen, and that alone can be enough.
+  The body movements stay the same. Everyone stays fully dressed. Never use a real or famous
   person, and never make fun of race, weight or looks.
 - searchWider: true when she wants a video or a fresh concept and these candidates do not really offer it.
 - Prefer videos with one clear adult woman as the main person and a simple idea that can be recreated in 15 seconds.

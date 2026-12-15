@@ -2,8 +2,9 @@
 // Gemini looks at the actual clip, checks it is safe to use, and plans what to change:
 //   guy    a different looking man in an outfit that draws attention (only when a man is in it)
 //   lower  her bottoms or shoes
-//   swap   one thing in the scene replaced with something unexpected
-//   story  a new meaning for the video, told through the hook and caption
+//   swap   a new colour or material for one thing that is already in the scene (often empty)
+//   story  a new meaning for the video, told through the hook and caption (the main twist)
+// The video model changes people and clothes well, but adding or removing objects looks strange, so that is not allowed.
 // An empty field means: leave that as it is.
 
 import { readFile } from 'node:fs/promises';
@@ -21,16 +22,21 @@ Check:
 - hasGuy: true if a man is a main or important person (not a tiny background figure). womanMain: true if a woman is the main person.
 - summary: one sentence on what the frames really show and why it grabs attention. Only what you can see.
 
-Twist (every part must work with the exact same body movements, because the movement is kept):
-- guy: only when hasGuy. One full description of an adult man who looks very different from the man in the video and
+Twist. The video model can only change what is already there: people, faces, hair and outfits. It cannot add or remove
+things. The movement stays exactly the same. A small change in the render is fine: the biggest twist is usually the new
+story in the text, which can turn the same video into something completely different.
+- When the idea says to change only the text, caption or editing, leave guy, lower and swap empty.
+- guy: always filled in when hasGuy, except in that case. One full description of an adult man who looks very different from the man in the video and
   makes the scene funnier or more surprising: build, height, age, hair, and a specific outfit that draws the eye.
   Example: "a very tall man with long dreadlocks in a bright orange tracksuit". Vary the type from the recent ones listed.
 - lower: her bottoms or shoes: specific and eye-catching through colour, pattern or contrast with the scene, and fine to
   wear in public. Example: "glossy red flared trousers". Empty string if her lower body is never visible.
-- swap: one object, prop or background detail that gets replaced with something unexpected, as an instruction that
-  names both. The thing being replaced must be clearly there in the frames. Example: "Replace the coffee cup in her hand with a huge pineapple". It must be clearly visible, not
-  something people lean on or hold in a complicated way. Empty string if nothing suits.
-- story: the new meaning. One sentence on what the text on screen should now make this video about, different from the original.
+- swap: usually an empty string. Only for changing the colour, pattern or material of one thing that is clearly in the
+  frames, with the same size, shape and place. Example: "Make the grey couch bright red velvet". Never swap an object for
+  a different object, and never add or remove anything. Leave it empty when the thing is held, small or moving.
+- guy, lower and swap must never bring in anything with writing on it: no signs, printed shirts, labels, cards with words,
+  emojis, or phones and screens that show something. The video is rendered completely free of text.
+- story: always filled in, and the most important part. The new meaning. This is only used later, for the text that is edited on after the render. One sentence on what the text on screen should now make this video about, different from the original. It must make sense with what is really visible, and never mention an object that is not there.
 - why: one short sentence on why this twist should get attention.
 The idea at the end was written before anyone watched the video, so it can be wrong about what is in it. Use the parts that
 fit the frames and drop the rest. Use the trends and what works for her when they fit.
