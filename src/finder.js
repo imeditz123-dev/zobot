@@ -127,7 +127,7 @@ async function doExplore(wish) {
   await tracker.ready();
   const S = tracker.state(), day = Math.floor(Date.now() / DAY), month = new Date().toLocaleString('en', { month: 'long', year: 'numeric' });
   const angles = wish ? [wish.replace(/https?:\S+/g, '').slice(0, 160)] : [ANGLES[(day * 2) % ANGLES.length], ANGLES[(day * 2 + 1) % ANGLES.length]];
-  const next = (S.playbook?.findNext || [];
+  const next = S.playbook?.findNext || [];
   const learned = !wish && next.length ? [next[day % next.length]] : [];
   const platform = tracker.blocked() ? 'tiktok' : 'instagram', app = platform === 'tiktok' ? 'TikTok' : 'Instagram';
   const who = [...angles, ...learned].map((a) => `Search the web for adult (18+) creators on ${app} known for: ${a}. Prefer small and rising accounts, not the famous ones. List as many as you can with their exact ${app} @handles.`);
