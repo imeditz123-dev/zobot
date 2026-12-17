@@ -115,6 +115,7 @@
   .plan { background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin-top:8px; }
   .plan .prow { display:grid; grid-template-columns:150px 1fr; gap:10px; padding:7px 0; border-top:1px solid var(--line); font-size:14px; }
   .plan .prow:first-child { border-top:0; } .plan .prow b { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .plan .phead { padding:9px 0 2px; border-top:1px solid var(--line); font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); }
   body[data-mode="variants"] .m-video, body[data-mode="variants"] .m-image, body[data-mode="variants"] .m-landing, body[data-mode="variants"] .m-shop, body[data-mode="variants"] .m-novar { display:none !important; }
   .bub { border-radius:12px; padding:9px 12px; margin:8px 0; font-size:15px; overflow-wrap:anywhere; background:#0e121a; border:1px solid var(--line); } .bub.me { margin-left:15%; background:#1b2332; }
   .tag { font-size:11px; font-weight:800; padding:2px 8px; border-radius:99px; background:var(--acc); color:#07101f; margin-left:4px; }
@@ -1705,7 +1706,7 @@ $('dExplore').onclick = async () => {
 $('dReview').checked = store.get('daily_review', '1') === '1';
 $('dReview').onchange = () => store.set('daily_review', $('dReview').checked ? '1' : '0');
 // ---- the twist, editable before anything is paid for ----
-const TWIST = [['her', 'Who becomes your model'], ['other', 'The other person in the video'], ['guy', 'Who they turn into'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color for something already there (optional)']];
+const TWIST = [['her', 'Who becomes your model'], ['other', 'The other person in the video'], ['guy', 'Who they turn into'], ['top', 'Her top'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color for something already there (optional)']];
 const dEdit = {};   // what was typed per video, so a refresh never loses it
 const twistVal = (x, k) => dEdit[x.id]?.[k] ?? (k === 'texts' ? (x.texts || []).join('\n\n') : x.twist?.[k]) ?? '';
 const dBody = (x) => ({ id: x.id, twist: Object.fromEntries(TWIST.map(([k]) => [k, twistVal(x, k)])), texts: twistVal(x, 'texts') });
@@ -1847,17 +1848,26 @@ $('pGo').onclick = async () => {
 function dTake(x) { const i = D.drops.findIndex((d) => d.id === x.id); if (i >= 0) D.drops[i] = x; dSig = ''; renderD(); }
 function planHtml(x) {
   const v = (k) => twistVal(x, k);
+  const refs = x.refs || [];
+  const refIdx = (re) => refs.findIndex((r) => re.test(r.use || '')) + 1;
+  const faceImg = refIdx(/her face/i);
+  const topImg = refIdx(/^her top:/i) || refIdx(/^her top/i);
+  const lowerImg = refIdx(/^her bottoms:/i) || refIdx(/^her (lower body|bottoms)/i);
+  const maleImg = refIdx(/face, hair and the bulge/i);
+  const img = (n, fallback = 'my saved photos') => n ? `Image ${n}` : fallback;
   const scene = [x.summary, x.moment && `What happens: ${x.moment}`].filter(Boolean).join(' ') || 'The scene from the clip.';
   const who = x.hasGuy ? (v('other') ? `Girl + guy (${v('other')})` : 'Girl + guy') : 'Girl only';
-  const swaps = [`${v('her') || 'The main woman'} → your model, with her face and hair from your saved photos`];
-  if (x.hasGuy) swaps.push(`${v('other') || 'The man'} → your male model with dreadlocks`);
-  const clothes = [v('lower') && `Her bottoms or shoes: ${v('lower')}`, v('swap') && `Already in the scene: ${v('swap')}`].filter(Boolean).join('. ') || 'Keep what she wears in the clip.';
+  const swaps = [`The woman in the video → swap to my model (face + hair from ${img(faceImg)} — my saved photos)`];
+  if (x.hasGuy) swaps.push(`${v('other') || 'The man'} → swap to my male model (face + hair from ${img(maleImg)}, my saved photos)`);
+  const top = `${v('top') || `the exact top from ${img(topImg)}`} (match breast size from ${img(topImg)})`;
+  const bottoms = v('lower') || `the exact bottoms from ${img(lowerImg)}`;
   const maleRef = x.hasGuy && !/\b(wom[ae]n|girls?|girlfriend|lady|ladies|female)\b/i.test(v('guy'));
-  const special = [maleRef && 'Your male model photo with sweatpants and bulge is added automatically for him.', x.removeText && 'All on-screen text, captions and emojis are removed.'].filter(Boolean).join(' ') || 'None.';
+  const special = [maleRef && 'His sweatpants + bulge photo is added automatically.', x.removeText && 'All on-screen text, captions and emojis are removed.'].filter(Boolean).join(' ') || 'None.';
   const row = (label, text) => `<div class="prow"><b>${label}</b><span>${esc(text)}</span></div>`;
   return `<div class="plan"><h4 style="margin-top:0">AI Plan:</h4>
     ${row('Scene description', scene)}${row('Who is in the video', who)}${row('Face swaps required', swaps.join(' · '))}
-    ${row('Clothing / body details', clothes)}${row('Camera & movement', 'Same camera angle, movement, timing and expressions as the clip.')}
+    <div class="phead">Body &amp; Outfit</div>${row('Top', top)}${row('Bottoms', bottoms)}${row('Body shape', `waist, hips and ass size matched to ${img(lowerImg)}`)}
+    ${row('Breast size', `matched to ${img(topImg)}`)}${row('Camera & movement', 'Same camera angle, movement, timing and expressions as the clip.')}
     ${row('Special additions', special)}</div>`;
 }
 function twistHtml(x) {
@@ -1873,8 +1883,11 @@ function twistHtml(x) {
     <h4>Photos it will use</h4>${refsHtml(x)}
     <div class="links"><button data-photo="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>➕ Add a photo or face</button></div>
     <h4>Edit the plan</h4><div class="status">Change any box and the final prompt follows. Empty a box to leave that part alone.</div>${TWIST.filter(([k]) => x.hasGuy || (k !== 'guy' && k !== 'other')).map(([k, label]) => `<label>${label}<textarea rows="3" maxlength="260" data-tw="${k}" data-id="${x.id}">${esc(twistVal(x, k))}</textarea></label>`).join('')}
-    <h4>Texts to split test</h4><div class="status">One copy per line, added after the render. You also always get one copy without any text.</div>
+    <h4>Texts to split test</h4><div class="status">One copy per line, added after the render. You also always get one copy without any text. Dynamic lines look like <b>0-1.2::first | 1.4-3::second</b>.</div>
     <textarea rows="15" data-tw="texts" data-id="${x.id}" aria-label="Texts to split test, one per line">${esc(twistVal(x, 'texts'))}</textarea>
+    <label>Tell the AI what to change about the texts</label>
+    <textarea rows="2" maxlength="500" data-tw="asktext" data-id="${x.id}" aria-label="Tell the AI what to change about the texts" placeholder="e.g. more comment bait, keep one dynamic line, make them about the outfit">${esc(dEdit[x.id]?.asktext || '')}</textarea>
+    <div class="links"><button data-fixt="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>${dBusy[x.id] ? '<span class="spin"></span>Rewriting the texts…' : '✨ Fix the text split test for free'}</button></div>
     <h4>Final prompt for Happy Wan</h4><div class="status">Updates when you change something above.</div><div class="prompt">${esc(x.prompt)}</div>
     <h4>Quality</h4><div class="chips"><button class="chip on">720p · ${money2(wanPrice('720p', x.clip.dur))}</button></div>
     <div class="status">Happy Wan bills the seconds of the original clip and of the new video.${creditNote(x.estimate)}</div>
@@ -1888,6 +1901,13 @@ function wireTwists() {
   on('up', (b, x) => { dUpFor = { pickId: x.pickId, dropId: x.id }; $('dFile').click(); });
   on('photo-x', async (b, x) => { try { dTake(await dApi('/photo/remove', { id: x.id, photo: b.dataset.photoX })); } catch (e) { alert(e.message); } });
   on('q', async (b, x) => { try { dTake(await dApi('/edit', { ...dBody(x), resolution: b.dataset.q })); } catch (e) { alert(e.message); } });
+  on('fixt', async (b, x) => {
+    const text = (dEdit[x.id]?.asktext || '').trim();
+    if (!text) { b.closest('.vitem').querySelector('[data-tw=asktext]').focus(); return; }
+    dBusy[x.id] = true; document.activeElement?.blur(); dSig = ''; renderD();
+    try { const now = await dApi('/fix-texts', { id: x.id, text, texts: twistVal(x, 'texts') }); delete dEdit[x.id]?.asktext; delete dBusy[x.id]; dTake(now); }
+    catch (e) { delete dBusy[x.id]; dSig = ''; renderD(); alert(e.message); }
+  });
   $('dDrops').querySelectorAll('[data-tw]').forEach((t) => {
     t.oninput = () => { (dEdit[t.dataset.id] ||= {})[t.dataset.tw] = t.value; };
     t.onblur = () => setTimeout(() => { if (!typingTwist()) renderD(); }, 300);

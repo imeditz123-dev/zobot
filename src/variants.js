@@ -23,6 +23,7 @@ import { run, FFMPEG } from './bin.js';
 import { cleanFile } from './clean.js';
 import { noteGemini } from './alerts.js';
 import { accountGuide, rememberPosts } from './insta.js';
+import { parseCues } from './twist.js';
 
 const { jobs, files, makeJob, logLine, registerFile, fileUrl, probe, getEncoderArgs, WORK_ROOT } = core;
 const VISION_MODEL = process.env.VARIANT_VISION_MODEL || 'gemini-2.5-flash';
@@ -92,10 +93,17 @@ export function wrapHook(text, maxChars = 18) {
 }
 const ffPath = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
 
-export function buildFilters({ w, h, dur, hasAudio }, look, { textFile, font, fontSize, style = 'default' }) {
+export function buildFilters({ w, h, dur, hasAudio }, look, { textFile, cues, font, fontSize, style = 'default' }) {
   const W = Math.max(2, Math.round(w / 2) * 2), H = Math.max(2, Math.round(h / 2) * 2);
   const cw = Math.round(W / look.zoom / 2) * 2, ch = Math.round(H / look.zoom / 2) * 2;
   const cx = Math.round((W - cw) * look.fx), cy = Math.round((H - ch) * look.fy);
+  const deco = (file, when) => `drawtext=fontfile='${ffPath(font)}':textfile='${ffPath(file)}':fontsize=${fontSize}:fontcolor=white`
+    + (style === 'ig'
+      ? `:box=1:boxcolor=black@0.88:boxborderw=${Math.round(fontSize * 0.45)}:line_spacing=${Math.round(fontSize * 0.3)}`
+      : `:borderw=${Math.max(3, Math.round(fontSize / (style === 'tt' ? 7 : 9)))}:bordercolor=black:line_spacing=${Math.round(fontSize * 0.25)}`)
+    + `:text_align=C:x=(w-text_w)/2:y=h*${look.textY.toFixed(3)}${when ? `:enable='between(t,${when.start},${when.end})'` : ''}`;
+  const texts = cues?.length && font ? cues.map((c) => deco(c.file, c))
+    : (textFile && font ? [deco(textFile)] : []);
   const v = [
     `crop=${cw}:${ch}:${cx}:${cy}`, `scale=${W}:${H}:flags=lanczos`, 'setsar=1',
     ...(look.flip ? ['hflip'] : []),
@@ -103,11 +111,7 @@ export function buildFilters({ w, h, dur, hasAudio }, look, { textFile, font, fo
     `eq=brightness=${look.bri}:contrast=${look.con}:saturation=${look.sat}`,
     ...(look.hue ? [`hue=h=${look.hue}`] : []),
     ...(look.grain ? [`noise=alls=${look.grain}:allf=t`] : []),
-    ...(textFile && font ? [`drawtext=fontfile='${ffPath(font)}':textfile='${ffPath(textFile)}':fontsize=${fontSize}:fontcolor=white`
-      + (style === 'ig'
-        ? `:box=1:boxcolor=black@0.88:boxborderw=${Math.round(fontSize * 0.45)}:line_spacing=${Math.round(fontSize * 0.3)}`
-        : `:borderw=${Math.max(3, Math.round(fontSize / (style === 'tt' ? 7 : 9)))}:bordercolor=black:line_spacing=${Math.round(fontSize * 0.25)}`)
-      + `:text_align=C:x=(w-text_w)/2:y=h*${look.textY.toFixed(3)}`] : []),
+    ...texts,
     'format=yuv420p',
   ].join(',');
   const a = hasAudio ? `atempo=${look.speed}` : null;
@@ -199,10 +203,23 @@ async function renderVariant(job, req, it) {
   const T = job.variants, V = T.src;
   it.status = 'rendering';
   const font = it.hookOn ? await getFont(it.style) : null;
-  let textFile = null;
-  if (it.hookOn && it.hook && font) { textFile = join(job.dir, `hook_${it.n}.txt`); await writeFile(textFile, wrapHook(it.hook)); }
+  let textFile = null, cues = null, fallback = it.hook;
+  const parsed = it.hookOn ? parseCues(it.hook) : null;
+  if (parsed) fallback = parsed.map((c) => c.text).join(' / ');
+  if (parsed && font) {
+    cues = [];
+    for (const [i, c] of parsed.entries()) {
+      const start = (c.start - it.look.trim) / it.look.speed, end = (c.end - it.look.trim) / it.look.speed;
+      if (end <= 0) continue;
+      const file = join(job.dir, `hook_${it.n}_${i}.txt`);
+      await writeFile(file, wrapHook(c.text));
+      cues.push({ file, start: +Math.max(0, start).toFixed(2), end: +end.toFixed(2) });
+    }
+    if (cues.length < 2) cues = null;
+  }
+  if (!cues && it.hookOn && fallback && font) { textFile = join(job.dir, `hook_${it.n}.txt`); await writeFile(textFile, wrapHook(fallback)); }
   const fontSize = Math.round(Math.min(V.w, V.h) * (it.style === 'ig' ? 0.058 : 0.066));
-  const f = buildFilters(V, it.look, { textFile, font, fontSize, style: it.style });
+  const f = buildFilters(V, it.look, { textFile, cues, font, fontSize, style: it.style });
   const out = join(job.dir, `var_${it.n}_raw.mp4`);
   await run(FFMPEG, ['-y', '-ss', String(it.look.trim), '-i', V.path, '-t', String(f.outDur * it.look.speed),
     '-map', '0:v:0', ...(f.a ? ['-map', '0:a:0', '-af', f.a, '-c:a', 'aac', '-b:a', '160k'] : ['-an']),

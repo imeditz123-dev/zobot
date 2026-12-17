@@ -20,7 +20,7 @@ import { wavespeedRun, wavespeedCheck, wavespeedBalance } from './reels.js';
 import { run, FFMPEG } from './bin.js';
 import { notify } from './alerts.js';
 import { accountGuide, brainInfo, tracker } from './insta.js';
-import { planTwist, cleanTwist, cleanTexts, twistText, soundsUnderage, checkPhoto, TWIST_FIELDS } from './twist.js';
+import { planTwist, rewriteTexts, cleanTwist, cleanTexts, twistText, soundsUnderage, checkPhoto, TWIST_FIELDS } from './twist.js';
 import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js';
 import { addCreators, removeCreator, listCreators, suggest, progress, keepScrolling, explore, directLink, refFor } from './finder.js';
 
@@ -179,15 +179,16 @@ function renderInput(d) {
 const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish. Add no new text, captions or emojis.';
 export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuy, hasGuyRef, removeText, extras = [] }) {
   const s = [], photo = (role) => extras.find((e) => e.role === role)?.n;
-  s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in Image 1, an 18 year old adult. She has the exact face and hair from Image 1.`);
+  s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.`);
   if (photo('top')) s.push(`She wears the exact top from Image ${photo('top')}. Use Image 2 only for her chest size and skin tone.`);
+  else if (twist.top) s.push(`She wears ${twist.top}, with the same fit and cleavage as Image 2. Give her the exact breast size of the woman in Image 2.`);
   else s.push('She wears the exact top from Image 2, with the same fit, the same amount of cleavage and the same tan skin as in Image 2. Give her the exact breast size of the woman in Image 2.');
   if (photo('bottoms')) s.push(`She wears the exact bottoms from Image ${photo('bottoms')}.`);
   else if (twist.lower) s.push(`She wears ${twist.lower}.`);
   if (photo('shoes')) s.push(`She wears the exact shoes from Image ${photo('shoes')}.`);
   if (hasLower) s.push(lowerIsDaily && !twist.lower && !photo('bottoms')
-    ? 'She wears the exact bottoms from Image 3, and has the exact wide hips, thighs and butt of the woman in Image 3.'
-    : 'Give her the exact wide hips, thighs and butt size of the woman in Image 3. Use Image 3 only for her lower body shape.');
+    ? 'She wears the exact bottoms from Image 3, and has the exact waist, hips, thighs and butt of the woman in Image 3.'
+    : 'Give her the exact waist, hips, thigh and butt size of the woman in Image 3. Use Image 3 only for her lower body shape.');
   if (twist.guy || hasGuy) s.push(hasGuyRef
     ? `Replace ${twist.other || 'the man'} in Video 1 with the man from Image ${hasLower ? 4 : 3}. He has the exact face and long dreadlocks from that Image and the noticeable bulge in his sweatpants. Use that Image only for him. His build and clothes are as described here: ${twist.guy || MALE_DEFAULT}.`
     : `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy || MALE_DEFAULT}.`);
@@ -576,6 +577,21 @@ export function mountDaily(app) {
         fix: { twist: d.twist, texts: d.texts, hers, asks } });
       if (p.unsafe) return res.status(400).json({ error: `I kept the old plan: ${p.unsafeReason || 'everyone in the video has to be an adult'}` });
       setPlan(d, p); if (p.changed.length) d.asks = asks; d.aiTexts = p.texts.filter((t) => !hers.includes(t));
+      res.json(dropState(d));
+    } finally { d.fixing = false; }
+  }));
+  // "Fix the text split test for free": rewrite only the texts from her feedback.
+  r.post('/fix-texts', safe(async (req, res) => {
+    const note = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (!note) return res.status(400).json({ error: 'type what should change about the texts' });
+    const d = inReview(req, res); if (!d) return;
+    if (req.body?.texts != null) d.texts = cleanTexts(req.body.texts);
+    if (!d.texts.length) return res.status(400).json({ error: 'there are no texts to rewrite' });
+    d.fixing = true;
+    try {
+      const texts = await rewriteTexts(d.clip, d.job.dir, { texts: d.texts, note, moment: d.moment, twist: d.twist,
+        guide: await accountGuide(), trends: tracker.state().trends });
+      d.texts = texts; d.aiTexts = texts;
       res.json(dropState(d));
     } finally { d.fixing = false; }
   }));
