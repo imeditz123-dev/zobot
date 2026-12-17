@@ -168,7 +168,7 @@ function renderInput(d) {
 const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish. Add no new text, captions or emojis.';
 export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuy, hasGuyRef, removeText, extras = [] }) {
   const s = [], photo = (role) => extras.find((e) => e.role === role)?.n;
-  s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.`);
+  s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in Image 1, an 18 year old adult. She has the exact face and hair from Image 1.`);
   if (photo('top')) s.push(`She wears the exact top from Image ${photo('top')}. Use Image 2 only for her chest size and skin tone.`);
   else s.push('She wears the exact top from Image 2, with the same fit, the same amount of cleavage and the same tan skin as in Image 2. Give her the exact breast size of the woman in Image 2.');
   if (photo('bottoms')) s.push(`She wears the exact bottoms from Image ${photo('bottoms')}.`);

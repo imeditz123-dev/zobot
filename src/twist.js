@@ -41,6 +41,7 @@ story in the text, which can turn the same video into something completely diffe
 - lower: her bottoms or shoes: specific and eye-catching through colour, pattern or contrast with the scene, and fine to
   wear in public. Example: "glossy red flared trousers". Empty string if her lower body is never visible.
 - Her height is always average and normal. Never call her tall or short, and never pick a change just to make her taller.
+- Her model is exactly 18 years old, and every person in the video is an adult.
 - Her model has no tattoos, so ignore any tattoos the people in the video have.
 - swap: usually an empty string. Only for changing the colour, pattern or material of one thing that is clearly in the
   frames, with the same size, shape and place. Example: "Make the grey couch bright red velvet". Never swap an object for
