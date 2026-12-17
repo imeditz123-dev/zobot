@@ -121,6 +121,7 @@
   .vitem label { margin-top:8px; } .vitem textarea { min-height:0; font-size:16px; }
   .refs { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:8px; } .refs img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:#1a202c; display:block; }
   .refs div { font-size:12px; line-height:1.35; } .prompt { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; background:#151a24; border-radius:8px; padding:10px; margin-top:6px; }
+  .varlinks { font-size:12px; line-height:1.5; background:#0e121a; border:1px solid var(--line); border-radius:8px; padding:8px; margin-top:4px; } .varlinks a { margin-left:4px; }
   .vitem h4 { margin:18px 0 2px; font-size:15px; }
   .vitem { background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; }
   .vitem video { width:100%; max-height:60vh; border-radius:10px; background:#000; display:block; }
@@ -1934,7 +1935,7 @@ $('dAskGo').onclick = dAskAi;
 $('dAskText').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); dAskAi(); } };
 $('dFind').onclick = async () => {
   $('dFind').disabled = true;
-  try { D = await dApi('/find', {}); dWasFinding = true; renderD(); dPollT = setTimeout(dLoad, 3000); } catch (e) { setStatus('dInfo', esc(e.message), 'err'); $('dFind').disabled = false; }
+  try { D = await dApi('/find', { fresh: true }); dWasFinding = true; renderD(); dPollT = setTimeout(dLoad, 3000); } catch (e) { setStatus('dInfo', esc(e.message), 'err'); $('dFind').disabled = false; }
 };
 $('dNoText').checked = store.get('daily_notext', '1') === '1';
 $('dNoText').onchange = () => store.set('daily_notext', $('dNoText').checked ? '1' : '0');
@@ -2189,6 +2190,15 @@ function renderV() {
 const pendingPrompts = {};
 const savedGenIds = new Set(JSON.parse(store.get('recreate_seen','[]') || '[]'));
 function saveLink(url) { return `/api/recreate/save?u=${encodeURIComponent(url)}&pass=${encodeURIComponent(pass())}`; }
+function variantsHtml(v) {
+  if (!v) return '';
+  if (v.status === 'running') return '<div class="status"><span class="spin"></span>Making test variants (free, a few seconds)…</div>';
+  if (v.status === 'error') return `<div class="status warn">⚠️ Test variants failed: ${esc(v.error || 'unknown')}. The main video above is fine.</div>`;
+  const rows = [...(v.ig || []).map((x) => ['IG', x]), ...(v.tt || []).map((x) => ['TT', x])];
+  if (!rows.length) return '';
+  return `<div class="status ok">🧪 Test variants ready. Post these as trial reels, keep the main clean one too.</div><div class="varlinks">${rows.map(([p, x]) =>
+    `<div><b>${p} · ${esc(x.audience || '')}</b>${x.hook ? ` — ${esc(x.hook)}` : ''} ${x.url ? `<a href="${saveLink(x.url)}">⬇</a>` : ''}</div>`).join('')}</div>`;
+}
 function resultHtml(g, live) {
   const p = g.params || {}, isImg = p.kind === 'image';
   const meta = `${new Date(g.at || g.startedAt).toLocaleString()} · ${p.model && (isImg || p.recovered) ? esc(p.model) + ' ' : ''}${p.recovered ? '(recovered) ' : ''}${p.resolution || ''} ${p.aspect_ratio || ''} ${p.duration ? p.duration + 's' : ''}${p.cost ? ' · $' + p.cost : ''}`;
@@ -2202,8 +2212,9 @@ function resultHtml(g, live) {
       <a href="${g.url}" target="_blank" rel="noopener">▶ Open</a>
       ${live || /\/rf\//.test(g.url || '') ? `<a href="${saveLink(g.url)}">⬇ Download</a>` : ''}
       <button data-copy="${g.url}">🔗 Copy</button>
-      ${!isImg && /\/rf\//.test(g.url || '') ? `<button data-var="${g.url}">🧪 Test variants</button>` : ''}
+      ${!isImg && /\/rf\//.test(g.url || '') ? `<button data-var="${g.url}">🧪 More variants</button>` : ''}
     </div>
+    ${variantsHtml(g.variants)}
     ${live ? `<div class="status">${isImg ? 'iPhone: press and hold the image, then Save to Photos.' : 'iPhone: tap Open, then Share → Save Video to put it in Photos.'}</div>` : ''}</div>`;
 }
 function bindCopy(root) {
@@ -2217,7 +2228,7 @@ let liveSig = '', imgLiveSig = '';
 // Shows a job's running/finished generations in `el`, and files finished ones into the Results history.
 function renderGens(j, el, statusId, sig, setSig) {
   const gens = j?.gens || [];
-  const s = gens.map((g) => g.id + g.status).join('|');
+  const s = gens.map((g) => g.id + g.status + (g.variants?.status || '')).join('|');
   if (s !== sig) {                  // only re-render when something changed (keeps videos from reloading)
     setSig(s);
     el.innerHTML = gens.map((g) => {
@@ -2236,12 +2247,16 @@ function renderGens(j, el, statusId, sig, setSig) {
     if (g.status === 'done' && !savedGenIds.has(g.id)) {
       savedGenIds.add(g.id); store.set('recreate_seen', JSON.stringify([...savedGenIds].slice(-200)));
       const h = JSON.parse(store.get('recreate_history','[]') || '[]');
-      h.unshift({ url:g.url, at:Date.now(), params:g.params, clean:g.clean, prompt: pendingPrompts[g.id] || '' });
+      h.unshift({ url:g.url, at:Date.now(), params:g.params, clean:g.clean, variants:g.variants, prompt: pendingPrompts[g.id] || '' });
       store.set('recreate_history', JSON.stringify(h.slice(0, 40)));
       setStatus(statusId,'✅ Done! Save it below.','ok');
       renderHistory();
     }
     if (g.status === 'error' && !savedGenIds.has(g.id)) { savedGenIds.add(g.id); setStatus(statusId,'Generation failed. See the error above.','err'); }
+    if (g.variants && ['done', 'error'].includes(g.variants.status) && savedGenIds.has(g.id)) {
+      const h = JSON.parse(store.get('recreate_history','[]') || '[]'), it = h.find((x) => x.url === g.url);
+      if (it && !['done', 'error'].includes(it.variants?.status)) { it.variants = g.variants; store.set('recreate_history', JSON.stringify(h)); renderHistory(); }
+    }
   }
 }
 function renderLive() { renderGens(job, $('live'), 'genStatus', liveSig, (s) => liveSig = s); }

@@ -357,20 +357,25 @@ export function mountVariants(app) {
 // texts = the on-screen texts she approved: one copy each, plus always one copy without any text.
 // Returns { ig: [items], tt: [items] } once everything is rendered (job.variants holds the state).
 export const NO_TEXT = 'No text';
-export async function buildPlatformCopies(job, req, srcPath, audiences, notes = '', twist = '', texts = []) {
+export async function buildPlatformCopies(job, req, srcPath, audiences, notes = '', twist = '', texts = [], count = 3) {
   const info = await probe(srcPath);
   job.variants = { code: randomBytes(2).toString('hex').toUpperCase(), busy: true, step: 'writing hooks', error: null, summary: '',
     src: { path: srcPath, ...info }, srcUrl: fileUrl(req, registerFile(srcPath, job.id)), items: [], counter: 0, notes, twist };
   const T = job.variants;
-  const out = {}, all = ['', ...texts], who = all.map((t, i) => (t ? audiences[(i - 1) % audiences.length] || '' : NO_TEXT));
+  const out = {}, fixed = texts.length > 0;
+  const all = fixed ? ['', ...texts] : [];
+  const who = all.map((t, i) => (t ? audiences[(i - 1) % audiences.length] || '' : NO_TEXT));
   for (const platform of ['ig', 'tt']) {
     let written = [];
     try {
-      const copy = await writeCopy(T.src, job.dir, who, all.length, { notes, platform, texts: all });
+      const copy = await writeCopy(T.src, job.dir, fixed ? who : audiences, fixed ? all.length : Math.max(2, count),
+        fixed ? { notes, platform, texts: all } : { notes, platform });
       T.summary = T.summary || copy.summary || '';
       written = copy.variants || [];
     } catch (e) { T.error = e.message; }                  // the approved texts still go on, only captions are missing
-    out[platform] = newItems(T, all.map((hook, i) => ({ caption: '', hashtags: [], ...written[i], hook, audience: who[i], platform })), true, platform);
+    out[platform] = fixed
+      ? newItems(T, all.map((hook, i) => ({ caption: '', hashtags: [], ...written[i], hook, audience: who[i], platform })), true, platform)
+      : newItems(T, written.map((v, i) => ({ ...v, audience: v.audience || audiences[i] || '', platform })), true, platform);
     T.items.push(...out[platform]);
   }
   T.step = 'rendering';

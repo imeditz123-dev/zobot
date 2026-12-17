@@ -797,7 +797,10 @@ export function mountRecreate(app) {
       scene: job.scene && { url: fileUrl(req, job.scene.token), w: job.scene.w, h: job.scene.h },
       src: job.src && { url: fileUrl(req, job.src.token), w: job.src.w, h: job.src.h, dur: job.src.dur },
       edit: job.edit && { url: fileUrl(req, job.edit.token), w: job.edit.w, h: job.edit.h, dur: job.edit.dur, start: job.edit.start, end: job.edit.end },
-      gens: job.gens.map((g) => ({ id: g.id, status: g.status, url: g.url, error: g.error, params: g.params, startedAt: g.startedAt, clean: g.clean })),
+      gens: job.gens.map((g) => ({ id: g.id, status: g.status, url: g.url, error: g.error, params: g.params, startedAt: g.startedAt, clean: g.clean,
+        variants: g.variants && { status: g.variants.status, error: g.variants.error,
+          ig: (g.variants.ig || []).filter((i) => i.status === 'done').map((i) => ({ url: i.url, audience: i.audience, hook: i.hook, caption: i.caption, hashtags: i.hashtags })),
+          tt: (g.variants.tt || []).filter((i) => i.status === 'done').map((i) => ({ url: i.url, audience: i.audience, hook: i.hook, caption: i.caption, hashtags: i.hashtags })) } })),
     });
   });
 
@@ -861,6 +864,22 @@ export function mountRecreate(app) {
       const rawUrl = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
       logLine(job, 'video ready, removing metadata…');
       await finishGen(job, gen, req, rawUrl);
+      // Mandatory: test variants on top of the clean main version.
+      try {
+        const { buildPlatformCopies, DEFAULT_AUDIENCES } = await import('./variants.js');
+        const tok = (gen.url.match(/\/rf\/([a-f0-9]+\.\w+)/) || [])[1];
+        const base = tok && files.get(tok)?.path;
+        if (base) {
+          gen.variants = { status: 'running' };
+          logLine(job, 'making test variants');
+          const set = await buildPlatformCopies(job, req, base, DEFAULT_AUDIENCES.slice(0, 3), `What happens in the original: ${prompt.slice(0, 400)}`, '', [], 3);
+          gen.variants = { status: 'done', ig: set.ig, tt: set.tt };
+          logLine(job, `test variants ready (${set.ig.length + set.tt.length})`);
+        }
+      } catch (e) {
+        gen.variants = { status: 'error', error: e.message.slice(0, 300) };
+        logLine(job, `test variants failed: ${e.message.slice(0, 300)}`);
+      }
     } catch (e) {
       gen.status = 'error';
       gen.error = e.message.slice(0, 400);

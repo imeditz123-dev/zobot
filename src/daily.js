@@ -62,15 +62,17 @@ async function readState() {
   } catch { /* first run */ }
 }
 let saveT = null;
+async function persist() {
+  try {
+    if (LOCAL_FILE) return await writeFile(LOCAL_FILE, JSON.stringify(S));
+    await db.storage.from(BUCKET).upload(STATE_FILE, Buffer.from(JSON.stringify(S)), { contentType: 'application/json', upsert: true, cacheControl: '0' });
+  } catch (e) { console.warn(`[daily] could not save state: ${e.message}`); }
+}
 function saveState() {
   clearTimeout(saveT);
-  saveT = setTimeout(async () => {
-    try {
-      if (LOCAL_FILE) return await writeFile(LOCAL_FILE, JSON.stringify(S));
-      await db.storage.from(BUCKET).upload(STATE_FILE, Buffer.from(JSON.stringify(S)), { contentType: 'application/json', upsert: true, cacheControl: '0' });
-    } catch (e) { console.warn(`[daily] could not save state: ${e.message}`); }
-  }, 1500);
+  saveT = setTimeout(persist, 1500);
 }
+export async function flushState() { clearTimeout(saveT); await persist(); }
 function rollDay() {
   const d = today();
   if (S.date !== d) { S.date = d; S.picks = []; S.outfits = []; S.findNote = ''; saveState(); }
@@ -95,6 +97,15 @@ function addPicks(list, source) {
   return out;
 }
 let finding = null, findTry = 0;
+/** Throw the current picks away and search again from scratch (still skips videos already seen or made). */
+export async function forceFindPicks() {
+  await loadState(); rollDay();
+  S.picks = []; S.findNote = '';
+  saveState();
+  await findPicks();
+  await flushState();
+  return S.picks;
+}
 function findPicks() {
   if (!finding) finding = (async () => {
     const r = await suggest({ message: `Find today's best concepts for her, each a different kind of idea with its own twist, best first.`,
@@ -387,8 +398,10 @@ export function mountDaily(app) {
 
   // Find today's picks right now instead of waiting for the daily run.
   // It takes a minute or two, so it runs in the background and the page keeps asking how far it is.
-  r.post('/find', (_req, res) => {
+  r.post('/find', (req, res) => {
     S.findNote = '';
+    if (req.body?.fresh) S.picks = [];
+    saveState();
     findPicks().catch((e) => { S.findNote = `The search did not work: ${e.message}`; console.warn(`[daily] finder: ${e.message}`); });
     res.json(publicPicks());
   });
