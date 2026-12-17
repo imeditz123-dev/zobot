@@ -1706,7 +1706,7 @@ $('dExplore').onclick = async () => {
 $('dReview').checked = store.get('daily_review', '1') === '1';
 $('dReview').onchange = () => store.set('daily_review', $('dReview').checked ? '1' : '0');
 // ---- the twist, editable before anything is paid for ----
-const TWIST = [['her', 'Who becomes your model'], ['other', 'The other person in the video'], ['guy', 'Who they turn into'], ['top', 'Her top'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color for something already there (optional)']];
+const TWIST = [['her', 'Who becomes your model'], ['other', 'The other person in the video'], ['guy', 'Who they turn into'], ['top', 'Her top'], ['lower', 'Her bottoms or shoes'], ['swap', 'New color for something already there (optional)'], ['edit', 'Extra camera or editing idea (optional)']];
 const dEdit = {};   // what was typed per video, so a refresh never loses it
 const twistVal = (x, k) => dEdit[x.id]?.[k] ?? (k === 'texts' ? (x.texts || []).join('\n\n') : x.twist?.[k]) ?? '';
 const dBody = (x) => ({ id: x.id, twist: Object.fromEntries(TWIST.map(([k]) => [k, twistVal(x, k)])), texts: twistVal(x, 'texts') });
@@ -1859,14 +1859,20 @@ function planHtml(x) {
   const who = x.hasGuy ? (v('other') ? `Girl + guy (${v('other')})` : 'Girl + guy') : 'Girl only';
   const swaps = [`The woman in the video → swap to my model (face + hair from ${img(faceImg)} — my saved photos)`];
   if (x.hasGuy) swaps.push(`${v('other') || 'The man'} → swap to my male model (face + hair from ${img(maleImg)}, my saved photos)`);
-  const top = `${v('top') || `the exact top from ${img(topImg)}`} (match breast size from ${img(topImg)})`;
-  const bottoms = v('lower') || `the exact bottoms from ${img(lowerImg)}`;
+  const useRefs = x.useRefs !== false;
+  const top = useRefs
+    ? `${x.garments ? (x.garments.top || `the exact top from ${img(topImg)}`) : (v('top') || `the exact top from ${img(topImg)}`)} (match breast size from ${img(topImg)})`
+    : 'the exact top from the original video';
+  const bottoms = useRefs
+    ? (x.garments ? (x.garments.bottoms || `the exact bottoms from ${img(lowerImg)}`) : (v('lower') || `the exact bottoms from ${img(lowerImg)}`))
+    : 'the exact bottoms and shoes from the original video';
   const maleRef = x.hasGuy && !/\b(wom[ae]n|girls?|girlfriend|lady|ladies|female)\b/i.test(v('guy'));
-  const special = [maleRef && 'His sweatpants + bulge photo is added automatically.', x.removeText && 'All on-screen text, captions and emojis are removed.'].filter(Boolean).join(' ') || 'None.';
+  const special = [maleRef && 'His sweatpants + bulge photo is added automatically.', v('edit') && `Suggested edit: ${v('edit')}.`, x.removeText && 'All on-screen text, captions and emojis are removed.'].filter(Boolean).join(' ') || 'None.';
   const row = (label, text) => `<div class="prow"><b>${label}</b><span>${esc(text)}</span></div>`;
   return `<div class="plan"><h4 style="margin-top:0">AI Plan:</h4>
     ${row('Scene description', scene)}${row('Who is in the video', who)}${row('Face swaps required', swaps.join(' · '))}
-    <div class="phead">Body &amp; Outfit</div>${row('Top', top)}${row('Bottoms', bottoms)}${row('Body shape', `waist, hips and ass size matched to ${img(lowerImg)}`)}
+    <div class="phead">Body &amp; Outfit <label style="text-transform:none;letter-spacing:0;font-weight:600"><input type="checkbox" data-use-refs="${x.id}" ${useRefs ? 'checked' : ''}/> Use reference photos</label></div>
+    ${row('Top', top)}${row('Bottoms', bottoms)}${row('Body shape', `waist, hips and ass size matched to ${img(lowerImg)}`)}
     ${row('Breast size', `matched to ${img(topImg)}`)}${row('Camera & movement', 'Same camera angle, movement, timing and expressions as the clip.')}
     ${row('Special additions', special)}</div>`;
 }
@@ -1901,6 +1907,10 @@ function wireTwists() {
   on('up', (b, x) => { dUpFor = { pickId: x.pickId, dropId: x.id }; $('dFile').click(); });
   on('photo-x', async (b, x) => { try { dTake(await dApi('/photo/remove', { id: x.id, photo: b.dataset.photoX })); } catch (e) { alert(e.message); } });
   on('q', async (b, x) => { try { dTake(await dApi('/edit', { ...dBody(x), resolution: b.dataset.q })); } catch (e) { alert(e.message); } });
+  $('dDrops').querySelectorAll('[data-use-refs]').forEach((cb) => cb.onchange = async () => {
+    const x = D.drops.find((d) => d.id === cb.dataset.useRefs);
+    try { dTake(await dApi('/edit', { ...dBody(x), useRefs: cb.checked })); } catch (e) { alert(e.message); }
+  });
   on('fixt', async (b, x) => {
     const text = (dEdit[x.id]?.asktext || '').trim();
     if (!text) { b.closest('.vitem').querySelector('[data-tw=asktext]').focus(); return; }
