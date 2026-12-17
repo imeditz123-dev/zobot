@@ -2,6 +2,7 @@ import { fanvue } from './fanvue.js';
 import { decide, describeMedia } from './brain.js';
 import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform, stripRoleplay, isBareAction, claimsSentContent, isBareGreeting } from './text.js';
 import { easePetNames, likesBeingBelow, lostHim, windingDown, asksForContent, dropFiller, offerBlock, problemWith, promisesContent, whatsInside } from './convo.js';
+import { under18, aiUnder18, mediaUnder18, stopForUnder18 } from './safety.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -210,6 +211,15 @@ export async function handleChat(chat, settings) {
   if (!newestFan) return;
   if (fan.last_fan_message_uuid && fan.last_fan_message_uuid === msgUuid(newestFan)) return;
 
+  // ---- UNDER 18: stop before anything is written, sold or sent ----
+  const seenIdx = fan.last_fan_message_uuid ? sorted.findIndex((m) => msgUuid(m) === fan.last_fan_message_uuid) : -1;
+  for (const m of sorted.slice(seenIdx + 1).filter((x) => msgIsFromFan(x, userUuid))) {
+    const why = under18(msgText(m));
+    if (!why) continue;
+    await stopForUnder18(fan, why, msgUuid(newestFan));
+    return;
+  }
+
   // ---- ADVANCE PPV (did they buy the last step we sent?) ----
   await checkPurchases(fan, settings);
   fan = await db.getFan(userUuid); // refresh after possible updates
@@ -285,6 +295,7 @@ export async function handleChat(chat, settings) {
         if (d) descs.push(d);
       }
       fanMediaNote = descs.join(' || ').slice(0, 700);
+      if (mediaUnder18(fanMediaNote)) { await stopForUnder18(fan, mediaUnder18(fanMediaNote), msgUuid(newestFan)); return; }
       if (!fanMediaNote && mediaKind) fanMediaNote = `(the fan sent a ${mediaKind} — couldn't analyze it, so acknowledge it warmly and playfully without inventing specific details)`;
     } catch (e) { console.warn(`[loop] fan media analyze failed (${userUuid}): ${e.message}`); }
     if (fanMediaNote) {
@@ -444,7 +455,13 @@ export async function handleChat(chat, settings) {
   const decision = await decide(decideCtx);
   if (decision.he_wants) console.log(`[loop] ${userUuid} wants: ${String(decision.he_wants).slice(0, 110)} | move: ${String(decision.your_move || '').slice(0, 110)}`);
   // So sendReply can ask for a better reply and say what was wrong. fix: [{ text, why }]
-  const regenerate = (fix, sending) => decide({ ...decideCtx, fix, sending });
+  const regenerate = async (fix, sending) => {
+    const d = await decide({ ...decideCtx, fix, sending });
+    if (!aiUnder18(d)) return d;
+    await stopForUnder18(fan, aiUnder18(d), msgUuid(newestFan));   // sendReply sees that he is paused and sends nothing
+    return { ...d, messages: [] };
+  };
+  if (aiUnder18(decision)) { await stopForUnder18(fan, aiUnder18(decision), msgUuid(newestFan)); return; }
 
   // If the model produced NO messages (e.g. a content filter blocked the reply), do NOT
   // mark this fan message as handled — otherwise the bot goes permanently silent on this
@@ -581,6 +598,7 @@ async function creatorJustInterrupted(userUuid) {
 /** New-fan opener follow-up — only if the fan STILL hasn't replied. */
 async function sendOpener(userUuid, settings) {
   const fan = await db.getFan(userUuid);
+  if (fan?.status === 'paused') { emitActivity(userUuid, 'idle'); return; }
   if (fan?.human_takeover_until && new Date(fan.human_takeover_until) > new Date()) { emitActivity(userUuid, 'idle'); return; }
   // If the fan replied during the wait, don't send the opener — normal handling takes over.
   if (await newestFanMsgUuid(userUuid)) {
@@ -605,6 +623,7 @@ async function sendReply(userUuid, decision, nextStep, settings, replyToUuid, re
   // typing) — in which case the next cycle replies to the whole burst at once.
   const shouldAbort = async () => {
     const f = await db.getFan(userUuid);
+    if (f?.status === 'paused') return 'paused';
     if (f?.human_takeover_until && new Date(f.human_takeover_until) > new Date()) return 'human took over';
     const newest = await newestFanMsgUuid(userUuid);
     if (replyToUuid && newest && newest !== replyToUuid) return 'fan sent another message';

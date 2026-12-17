@@ -44,6 +44,7 @@ async function withRetry(fn, { attempts = 4, baseMs = 1500 } = {}) {
 // The structured decision we want back (shared JSON schema for both providers).
 // The first three make the AI read the situation before it writes. They are never sent.
 const DECISION_SCHEMA = {
+  under_18: { type: 'string', enum: ['no', 'he_may_be_under_18', 'about_minors'], description: 'Judge this first, from his messages. he_may_be_under_18: he says or clearly hints that he is under 18 right now (his age, his grade, high school, "dont tell my parents i am on here"). about_minors: he talks about anyone under 18 in a sexual way, or wants you to play someone under 18. "no" for adults, for normal talk about his own kids, job or family, and for his number of anything else (minutes, inches, years).' },
   he_means: { type: 'string', description: 'One short sentence: what his unanswered messages mean and who or what he is talking about.' },
   he_wants: { type: 'string', description: 'One short sentence: what he wants from you right now (an answer, attention, to see something specific, to calm down, to leave...).' },
   your_move: { type: 'string', description: 'One short sentence: how you answer exactly that, and whether something goes out with it (only if READY), he should open the LOCKED one, or you send him to your page.' },
@@ -253,6 +254,8 @@ export async function decide(ctx) {
     console.warn(`[brain] primary provider blocked/failed: ${String(e?.message || '').slice(0, 140)}`);
   }
   let messages = normalizeMessages(raw);
+  // Under 18: this is final, never ask another model for a reply.
+  if (raw?.under_18 && raw.under_18 !== 'no') return { ...raw, messages: [] };
 
   // 2) Uncensored fallback — only if the primary produced NOTHING (blocked/refused) and a
   //    key is configured. This is what keeps the bot answering explicit fans.
@@ -271,6 +274,7 @@ export async function decide(ctx) {
   return { ...raw, messages };
 }
 
+const UNDER18_MARK = ' If the person showing themselves looks like they could be under 18, or anyone who could be under 18 is shown undressed or in a sexual way, answer only with the word UNDER18. A normal family photo is fine.';
 /**
  * VISION: describe a PHOTO or VIDEO a fan sent so the bot can react to what's actually in it.
  * Fan media has no Fanvue description, so we download it and use Gemini's multimodal model
@@ -290,8 +294,8 @@ export async function describeMedia(url, mediaType) {
     if (buf.length > 14 * 1024 * 1024) return '';
     const b64 = buf.toString('base64');
     const prompt = isVideo
-      ? 'A fan sent this VIDEO to a creator in a private 18+ chat. In ONE short sentence, describe what is happening / what the person is doing in it (be plain and factual even if sexual/explicit) so she can react naturally. Just the description, no preamble.'
-      : 'A fan sent this PHOTO to a creator in a private 18+ chat. In ONE short sentence, describe who/what is in it — appearance, expression, vibe, setting (plain and factual even if explicit) so she can react naturally. Just the description, no preamble.';
+      ? 'A fan sent this VIDEO to a creator in a private 18+ chat. In ONE short sentence, describe what is happening / what the person is doing in it (be plain and factual even if sexual/explicit) so she can react naturally. Just the description, no preamble.' + UNDER18_MARK
+      : 'A fan sent this PHOTO to a creator in a private 18+ chat. In ONE short sentence, describe who/what is in it — appearance, expression, vibe, setting (plain and factual even if explicit) so she can react naturally. Just the description, no preamble.' + UNDER18_MARK;
     const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
     const models = [config.gemini.model, ...config.gemini.fallbackModels].filter((v, i, a) => v && a.indexOf(v) === i);
     for (const modelName of models) {

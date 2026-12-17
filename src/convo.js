@@ -1,3 +1,5 @@
+import { playsYoung } from './safety.js';
+
 // The rules of a good chat that should not depend on the AI's mood:
 //   - what she can really give him right now (so a tease always has something behind it)
 //   - catching brush-offs ("prove it", "you wish") and promises with nothing attached, before they go out
@@ -54,6 +56,7 @@ export const promisesContent = (text) => !POINTS_SOMEWHERE.test(text || '') && P
 export function problemWith(text, { before = [], sending = false, below = false } = {}) {
   const t = (text || '').replace(/’/g, "'");
   if (/\b(i (cannot|can't|am unable to|am not able to) (engage|provide|help|assist|continue|discuss)|as an ai|explicit (material|content)|language model|another topic)\b/i.test(t)) return 'that is not her talking';
+  if (playsYoung(t)) return 'she is an adult: never mention being under 18, school or playing younger';
   if (BRUSH_OFF.test(t)) return 'it brushes him off instead of answering him';
   if (!below && DOWN.test(t)) return 'he never showed that he likes being talked down to, he wants to feel wanted';
   if (WORN_OUT.some((r) => r.test(t) && before.slice(0, 40).some((b) => r.test(b)))) return 'you already used that phrase in this chat';
