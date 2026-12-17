@@ -3,7 +3,7 @@
 // in your own words, or paste a link. Nothing paid runs until you tap "Make it"; then it runs by itself:
 //   download -> trim to 15 s -> age check and twist plan (twist.js) -> you see the photos, the final prompt and the
 //   texts, correct it in your own words or by hand, and approve ->
-//   Wan 3.0 with your locked references (face, top, lower body, guy), today's outfit and the twist -> audience copies for Instagram and
+//   Happy Wan with your locked references (face, top, lower body, guy), today's outfit and the twist -> audience copies for Instagram and
 //   TikTok (different hooks, captions, hashtags and text style) -> one zip "folder" per platform.
 //
 // Egress: picks + outfits are a tiny JSON file in Supabase Storage (written when it changes, read once
@@ -30,9 +30,9 @@ const { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, prob
 const TZ = process.env.DAILY_TZ || 'America/Chicago';
 const PUSH_AT = process.env.DAILY_PUSH_AT || '12:00';
 const MIN_TEXTS = 5;          // different on-screen texts per video, to split test (plus one copy without text)
-const RESOLUTIONS = ['480p', '720p', '1080p'];
+const RESOLUTION = '720p';   // every daily render is 720p
 // Extra photos she adds to a video: what they can be for, and how many (Wan gets our 4 plus these).
-const PHOTO_ROLES = { top: 'her top', bottoms: 'her bottoms', shoes: 'her shoes', other: "the other person's outfit", more: 'something else' }, MAX_EXTRAS = 5;
+const PHOTO_ROLES = { top: 'her top', bottoms: 'her bottoms', shoes: 'her shoes', face: "another person's face and hair", other: "the other person's outfit", more: 'something else' }, MAX_EXTRAS = 5;
 const MAX_PICKS = 10, MAX_MAKES = 3, DAILY_PICKS = 3;
 const FIND_AT = addMinutes(PUSH_AT, -30);
 const LOCAL_FILE = process.env.DAILY_STATE_FILE || '';      // tests only: keep state on disk
@@ -152,20 +152,21 @@ async function lockRefs(d) {
   if (P.outfitUpper) { S.usedOutfits = [...S.usedOutfits.filter((f) => f !== upper.file), upper.file].slice(-300); saveState(); }
 }
 const isWoman = (t) => /\b(wom[ae]n|girls?|girlfriend|lady|ladies|female)\b/i.test(t || '');
+const MALE_DEFAULT = 'her saved male model';
 /** The photos that go to Wan, in order (Image 1, 2, ...), and the exact prompt, for the plan as it is now. */
 function renderInput(d) {
-  const R = d.refs, guyRef = d.twist.guy && !isWoman(d.twist.guy) ? R.guy : null;
+  const R = d.refs, guyRef = d.hasGuy && !isWoman(d.twist.guy) && R.guy ? R.guy : null;
   const refs = [[R.face, 'Her face and hair'], [R.upper, R.upperIsDaily ? "Her top (today's outfit) and chest" : 'Her top and chest'],
-    [R.lower, R.lowerIsDaily && !d.twist.lower ? "Her bottoms (today's outfit) and shape" : 'Her lower body shape only'], [guyRef, "The guy's pants only"]].filter(([r]) => r).map(([r, use]) => ({ ...r, use }));
+    [R.lower, R.lowerIsDaily && !d.twist.lower ? "Her bottoms (today's outfit) and shape" : 'Her lower body shape only'], [guyRef, "His face, hair and the bulge in his sweatpants"]].filter(([r]) => r).map(([r, use]) => ({ ...r, use }));
   const extras = (d.extras || []).map((e, i) => ({ ...e, n: refs.length + i + 1 }));
   refs.push(...extras.map((e) => ({ ...e, use: [e.role !== 'more' && PHOTO_ROLES[e.role], e.note].filter(Boolean).join(': ') })));
-  return { refs, prompt: dailyPrompt({ extras, upperIsDaily: R.upperIsDaily, lowerIsDaily: R.lowerIsDaily, twist: d.twist, hasLower: Boolean(R.lower), hasGuyRef: Boolean(guyRef), removeText: d.removeText }) };
+  return { refs, prompt: dailyPrompt({ extras, upperIsDaily: R.upperIsDaily, lowerIsDaily: R.lowerIsDaily, twist: d.twist, hasLower: Boolean(R.lower), hasGuy: Boolean(d.hasGuy), hasGuyRef: Boolean(guyRef), removeText: d.removeText }) };
 }
 
 // ---------------------------------------------------------------- the Wan prompt
 // Same sentence as CLEAN_LINE in public/recreate.html.
 const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish. Add no new text, captions or emojis.';
-export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuyRef, removeText, extras = [] }) {
+export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, hasGuy, hasGuyRef, removeText, extras = [] }) {
   const s = [], photo = (role) => extras.find((e) => e.role === role)?.n;
   s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.`);
   if (photo('top')) s.push(`She wears the exact top from Image ${photo('top')}. Use Image 2 only for her chest size and skin tone.`);
@@ -176,9 +177,9 @@ export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, hasLower, 
   if (hasLower) s.push(lowerIsDaily && !twist.lower && !photo('bottoms')
     ? 'She wears the exact bottoms from Image 3, and has the exact wide hips, thighs and butt of the woman in Image 3.'
     : 'Give her the exact wide hips, thighs and butt size of the woman in Image 3. Use Image 3 only for her lower body shape.');
-  if (twist.guy) s.push(hasGuyRef
-    ? `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy}. He has the noticeable bulge in his pants from Image ${hasLower ? 4 : 3}. Use Image ${hasLower ? 4 : 3} only for his pants. His body build, hair and clothes are as described here.`
-    : `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy}.`);
+  if (twist.guy || hasGuy) s.push(hasGuyRef
+    ? `Replace ${twist.other || 'the man'} in Video 1 with the man from Image ${hasLower ? 4 : 3}. He has the exact face and long dreadlocks from that Image and the noticeable bulge in his sweatpants. Use that Image only for him. His build and clothes are as described here: ${twist.guy || MALE_DEFAULT}.`
+    : `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy || MALE_DEFAULT}.`);
   if (photo('other')) s.push(`The new outfit for ${twist.other || 'the other person'} is the exact outfit from Image ${photo('other')}, instead of any other clothes described.`);
   if (twist.swap) s.push(`${twist.swap}.`);
   for (const e of extras) if (e.line) s.push(e.line.replaceAll('IMAGE_N', `Image ${e.n}`).replace(/([^.!])$/, '$1.'));
@@ -195,7 +196,7 @@ function dropState(d) {
   return { id: d.id, pickId: d.pickId, url: d.url, status: d.status, step: d.step, error: d.error, startedAt: d.startedAt,
     summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, twistWhy: d.twistWhy, brain: d.brain, texts: d.texts || [], reply: d.reply || '', asks: d.asks || [],
     refs: (d.usedRefs || inp?.refs || []).map((r) => ({ id: r.n ? r.id : '', name: r.name, use: r.use, thumb: r.thumb })), prompt: d.prompt || inp?.prompt || '',
-    estimate: d.clip ? wanCost(d.resolution, d.clip.dur, d.duration) : null, resolution: d.resolution, notice: d.notice || '', cut: d.cut || null,
+    estimate: d.clip ? wanCost(d.resolution, d.clip.dur, d.duration) : null, resolution: d.resolution, removeText: Boolean(d.removeText), notice: d.notice || '', cut: d.cut || null,
     src: d.job?.src ? { url: `/rf/${d.job.src.token}`, w: d.job.src.w, h: d.job.src.h, dur: d.job.src.dur } : null, clip: d.clip ? { url: `/rf/${d.clip.token}`, dur: d.clip.dur } : null, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
     items: (d.job?.variants?.items || []).map(({ look, ...it }) => it) };
 }
@@ -209,7 +210,8 @@ function failDrop(d, e) {
 
 function setPlan(d, p) {
   d.summary = p.summary; d.hasGuy = p.hasGuy; d.twistWhy = p.why; d.moment = p.moment; d.reply = p.reply;
-  d.twist = p.twist; d.texts = p.texts; d.aiTexts = p.texts;
+  d.twist = p.twist; if (d.hasGuy && !d.twist.guy) d.twist.guy = MALE_DEFAULT;
+  d.texts = p.texts; d.aiTexts = p.texts;
 }
 /** What she changed by hand: { twist: { some fields }, texts }. Fields that are not sent stay. */
 function applyEdits(d, b) {
@@ -218,7 +220,7 @@ function applyEdits(d, b) {
     if (soundsUnderage(t)) throw new Error('Everyone in the video has to be an adult. Change that description first.');
     d.twist = t;
   }
-  if (RESOLUTIONS.includes(b?.resolution)) d.resolution = b.resolution;
+  d.resolution = RESOLUTION;
   if (b?.texts != null) d.texts = cleanTexts(b.texts);
 }
 
@@ -257,6 +259,7 @@ async function planDrop(d, req) {
       idea: [d.idea, d.hook && `Text idea: ${d.hook}`, ...(d.asks || [])].filter(Boolean).join('. '), audiences: d.audiences, count: Math.max(MIN_TEXTS, d.audiences.length), small: d.small, recent: S.twists.slice(-8), guide, trends: tracker.state().trends });
     setPlan(d, chk);
     if (chk.unsafe) throw new Error(`skipped: ${chk.unsafeReason || 'may show minors or a school setting'}`);
+    if (chk.tattoos) throw new Error('skipped: tattoos are a main focus and her model has none');
     step('choosing your reference photos');
     if (!d.refs) await lockRefs(d);
     if (!d.hasGuy) d.extras = d.extras.filter((e) => e.role !== 'other');   // the new part of the clip has only her in it
@@ -290,7 +293,7 @@ async function renderDrop(d, req) {
     step('checking the price and your WaveSpeed credits');
     d.cost = (await wavespeedCheck(WAN_MODEL, input)) ?? wanCost(d.resolution, clip.dur, duration);
 
-    step(`rendering on Wan 3.0 (${duration}s, $${d.cost.toFixed(2)})`);
+    step(`rendering on Happy Wan (${duration}s, $${d.cost.toFixed(2)})`);
     const rawUrl = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
     rendered = true;
     if (said) { S.twists = [...S.twists, said].slice(-40); saveState(); }
@@ -475,7 +478,7 @@ export function mountDaily(app) {
     const d = { id: randomBytes(5).toString('hex'), pickId: pick?.id || null, ref: pick?.ref || null, hook: pick?.hook || '', caption: pick?.caption || '', removeText: b.removeText !== false, review: b.review !== false,
       canTrim: b.review !== false, trimFirst: b.review !== false && (up || !pick || Boolean(pick.pasted)), uploaded: Boolean(up), small: !b.idea && !(pick?.pasted && pick.twist), extras: [],
       idea: String(b.idea || pick?.twist || '').slice(0, 400), url, job, status: 'running', step: 'starting', error: null,
-      startedAt: Date.now(), resolution: RESOLUTIONS.includes(b.resolution) ? b.resolution : '720p',
+      startedAt: Date.now(), resolution: RESOLUTION,
       audiences: audiences.length ? audiences : DEFAULT_AUDIENCES.slice(0, 4) };
     drops.set(d.id, d);
     if (up && drops.get(b.dropId)?.status === 'error') drops.delete(b.dropId);   // the download that failed
@@ -511,9 +514,9 @@ export function mountDaily(app) {
     const b = req.body, note = String(b.note || '').replace(/\s+/g, ' ').trim().slice(0, 200);
     if (!PHOTO_ROLES[b.role]) return res.status(400).json({ error: 'pick what the photo is for' });
     if (b.role === 'more' && note.length < 4) return res.status(400).json({ error: 'write what the photo is for' });
-    if (b.role === 'other' && !d.hasGuy) return res.status(400).json({ error: 'there is no other person in this video' });
+    if ((b.role === 'other' || b.role === 'face') && !d.hasGuy) return res.status(400).json({ error: 'there is no other person in this video' });
     if (d.extras.length >= MAX_EXTRAS) return res.status(400).json({ error: `${MAX_EXTRAS} extra photos at most` });
-    if (b.role !== 'more' && d.extras.some((e) => e.role === b.role)) return res.status(400).json({ error: `there already is a photo for ${PHOTO_ROLES[b.role]}, remove that one first` });
+    if (!['more', 'face'].includes(b.role) && d.extras.some((e) => e.role === b.role)) return res.status(400).json({ error: `there already is a photo for ${PHOTO_ROLES[b.role]}, remove that one first` });
     d.fixing = true;
     try {
       let e;

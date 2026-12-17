@@ -1,5 +1,3 @@
-import { playsYoung } from './safety.js';
-
 // The rules of a good chat that should not depend on the AI's mood:
 //   - what she can really give him right now (so a tease always has something behind it)
 //   - catching brush-offs ("prove it", "you wish") and promises with nothing attached, before they go out
@@ -56,7 +54,6 @@ export const promisesContent = (text) => !POINTS_SOMEWHERE.test(text || '') && P
 export function problemWith(text, { before = [], sending = false, below = false } = {}) {
   const t = (text || '').replace(/’/g, "'");
   if (/\b(i (cannot|can't|am unable to|am not able to) (engage|provide|help|assist|continue|discuss)|as an ai|explicit (material|content)|language model|another topic)\b/i.test(t)) return 'that is not her talking';
-  if (playsYoung(t)) return 'she is an adult: never mention being under 18, school or playing younger';
   if (BRUSH_OFF.test(t)) return 'it brushes him off instead of answering him';
   if (!below && DOWN.test(t)) return 'he never showed that he likes being talked down to, he wants to feel wanted';
   if (WORN_OUT.some((r) => r.test(t) && before.slice(0, 40).some((b) => r.test(b)))) return 'you already used that phrase in this chat';
@@ -108,15 +105,15 @@ export const easePetNames = (text, before = []) => {
 export function offerBlock({ state, step, inside = '', asking = false, isNew = false }) {
   const page = 'your page. You have posts there he can unlock';
   if (state === 'rest') return 'Nothing now. He just finished or is leaving, so do not send, offer or sell anything. Be sweet with him and make him want to come back.';
-  if (state === 'fresh') return 'Nothing new this very moment: he got the last one only a moment ago, so stay with that one. Let him enjoy it, react to what he says about it, tell him what you like about him seeing it, build it up. Do not offer the next one yet and do not send him to your page.';
+  if (state === 'fresh') return 'Nothing new this very moment: he got the last one only a moment ago, so stay with that one. Let him enjoy it, react to what he says about it, tell him what you like about him seeing it, and build the next want. Do not offer the next one yet and do not send him to your page.';
   if (state === 'ready' || state === 'early') {
     const what = `READY: ${money(step.price_cents)}${step.price_cents > 0 ? ' to unlock' : ', a gift'}. ${inside ? `What is in it: ${inside}` : `It is about: "${step.teaser || ''}".`} The app adds its own caption to it, so do not write a caption: just answer him in a way that leads into it.${step.notes ? ` Note: ${step.notes}` : ''}`;
-    if (asking) return `${what}\nHE IS ASKING TO SEE MORE: set offer_next_ppv to true now and lead into it. Do not make him wait or beg.`;
-    if (state === 'early') return `${what}\nHe is not there yet. Do not bring it up or hint at it. First make the chat good. The moment he asks to see something, send it.`;
-    return `${what}\nSend it (offer_next_ppv true) as soon as the mood is flirty or hot. If you two are talking about normal things, stay with that and let it heat up first.`;
+    if (asking) return `${what}\nHE IS ASKING TO SEE MORE: set offer_next_ppv to true now and lead into it from his exact words. Do not make him wait or beg, do not announce it like a menu, and make him feel this one is worth it.`;
+    if (state === 'early') return `${what}\nHe is not there yet. Do not bring it up or hint at it. First make the chat good and build a little tension. The moment he asks to see something, send it.`;
+    return `${what}\nSend it (offer_next_ppv true) as soon as the mood is flirty or hot. Tie the lead-in to the thing he just said so it feels like the natural next beat, then make him want to open it right now. If you two are talking about normal things, heat it up first, do not settle there.`;
   }
   if (state === 'locked') return `LOCKED: you already sent him "${step.teaser || 'one'}" (${money(step.price_cents)}) and he has not opened it.${inside ? ` What is in it: ${inside}` : ''} Nothing else can be sent.
-${asking ? 'He is asking to see more: that one is your answer. Make him curious about what is in it and tell him to open it.' : 'You may mention it when the mood fits, but not if you did so in your last few messages. No guilt, no begging.'}`;
+${asking ? 'He is asking to see more: that one is your answer. Use his words, make him curious about exactly what is in it and tell him to open it now. Make him feel he is missing out.' : 'Mention it when the mood fits, unless you did so in your last few messages. Tease what is inside, no begging.'}`;
   if (state === 'break') return asking
     ? `Nothing new can be sent right now. He did not want to pay earlier but is asking again: be sweet about it and tell him the one you sent is still there for him, or ${page}. Say it once, easy, no pressure.`
     : `Nothing. He was not up for buying, so do not bring up anything paid. ${isNew ? 'He is new here: just be fun, easy company and get to know him.' : 'Be a little softer and sweeter than usual and just enjoy the chat.'}`;

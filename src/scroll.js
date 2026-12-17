@@ -83,7 +83,7 @@ export function outlier(v) {
   if (!(v.views >= MIN_VIEWS && v.views < MAX_VIEWS) || v.slides || Date.now() - v.posted > MAX_AGE || Date.now() - v.posted < 6 * HOUR) return 0;
   const reach = v.followers ? v.views / v.followers : 0;
   if (!(v.times >= MIN_TIMES || (v.times >= 2 && reach >= 5))) return 0;
-  return (Math.log2(Math.min(v.times, 150)) + Math.min(3, Math.log2(1 + reach)) * 0.7) * (v.views < 100_000 ? 1.5 : v.views < 300_000 ? 1.25 : 1) / (1 + (Date.now() - v.posted) / (45 * DAY));
+  return (Math.log2(Math.min(v.times, 150)) + Math.min(3, Math.log2(1 + reach)) * 0.7) * (v.views < 100_000 ? 2 : v.views < 300_000 ? 1.4 : v.views < 600_000 ? 1.15 : 1) / (1 + (Date.now() - v.posted) / (45 * DAY));
 }
 
 // ---------------------------------------------------------------- looking around

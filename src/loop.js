@@ -2,7 +2,7 @@ import { fanvue } from './fanvue.js';
 import { decide, describeMedia } from './brain.js';
 import { applyEmojiPolicy, applyEmojiPolicyStateful, splitIntoMessages, isTooSimilar, stripName, asksForName, tameElongation, mentionsBotTopic, offersOffPlatform, stripRoleplay, isBareAction, claimsSentContent, isBareGreeting } from './text.js';
 import { easePetNames, likesBeingBelow, lostHim, windingDown, asksForContent, dropFiller, offerBlock, problemWith, promisesContent, whatsInside } from './convo.js';
-import { under18, aiUnder18, mediaUnder18, stopForUnder18 } from './safety.js';
+import { under18, aiUnder18, stopForUnder18 } from './safety.js';
 import { emitActivity } from './bus.js';
 import { config } from './config.js';
 import * as db from './db.js';
@@ -295,7 +295,6 @@ export async function handleChat(chat, settings) {
         if (d) descs.push(d);
       }
       fanMediaNote = descs.join(' || ').slice(0, 700);
-      if (mediaUnder18(fanMediaNote)) { await stopForUnder18(fan, mediaUnder18(fanMediaNote), msgUuid(newestFan)); return; }
       if (!fanMediaNote && mediaKind) fanMediaNote = `(the fan sent a ${mediaKind} — couldn't analyze it, so acknowledge it warmly and playfully without inventing specific details)`;
     } catch (e) { console.warn(`[loop] fan media analyze failed (${userUuid}): ${e.message}`); }
     if (fanMediaNote) {
@@ -419,11 +418,12 @@ export async function handleChat(chat, settings) {
   // After the cooldown expires we may RE-SEND the same locked step they skipped.
   const resendAllowed = isResendStep && !coolNow && cooledAlready;
   const paidNext = Boolean(nextStep && (nextStep.price_cents || 0) > 0);
-  const warmEnough = (fan.interest_level || 0) >= (paidNext ? 6 : 3);
+  const warmEnough = (fan.interest_level || 0) >= (paidNext ? 5 : 3);
   // The break between two sets. Asking for more ends it.
   const onBreak = Boolean(fan.next_progression_allowed_at && new Date(fan.next_progression_allowed_at) > new Date()
     && (finishedSet || (fan.current_step || 0) === 0));
   const notes = await db.vaultNotes().catch(() => new Map());
+  const spenderExamples = await db.highSpenderExamples().catch(() => '');
   // He just bought one: the next paid one waits for two of his messages, also when he asks. First a moment with what he got.
   // (After a free teaser the paid one may follow right away when he asks, that is what the teaser is for.)
   const lastSent = [...progressRows].sort((a, b) => new Date(a.sent_at || 0) - new Date(b.sent_at || 0)).at(-1);
@@ -450,7 +450,7 @@ export async function handleChat(chat, settings) {
     thinking_mode: settings.thinking_mode,
     availableProgressions,
     fan, history, storyline, steps, nextStep, ppv_availability, already_sent,
-    fan_media_note: fanMediaNote,
+    fan_media_note: fanMediaNote, spender_examples: spenderExamples,
   };
   const decision = await decide(decideCtx);
   if (decision.he_wants) console.log(`[loop] ${userUuid} wants: ${String(decision.he_wants).slice(0, 110)} | move: ${String(decision.your_move || '').slice(0, 110)}`);
@@ -533,7 +533,7 @@ export async function handleChat(chat, settings) {
   // He asks for more, or says yes to something she offered.
   const asking = !resting && (askingNow || Boolean(decision.fan_requesting_content));
   // HARD gap: never two offers back to back, unless he asks. Stops content-dumping.
-  const ppvGapOk = (fan.messages_since_last_step || 0) >= 3 || asking;
+  const ppvGapOk = (fan.messages_since_last_step || 0) >= 2 || asking;
   // A freshly-sent paid step that's still pending must NOT be re-sent (she points at it instead). Once the cooldown has
   // passed, resendAllowed lets the SAME step go out again. Fresh (never-sent) steps offer normally.
   // A set the AI just picked starts with normal chat, unless he is asking right now.
@@ -552,11 +552,11 @@ export async function handleChat(chat, settings) {
   const calmVibe = !fanAccusedBot && !lost && !decision.fan_declined_ppv;
   // Only when THIS moment is hot (decision.interest_level is the read of the current turn, the stored one stays high from
   // earlier flirting). It goes out when: the AI wants to, he is asking, her own words offer it, or it is heated and long overdue.
-  const heatedNow = (decision.interest_level || 0) >= (paidNext ? 7 : 4);
+  const heatedNow = (decision.interest_level || 0) >= (paidNext ? 6 : 4);
   const offered = (decision.messages || []).some(promisesContent);
   const interestNow = Math.max(decision.interest_level || 0, fan.interest_level || 0);
-  const wantsOut = (decision.offer_next_ppv && offerState !== 'early') || (calmVibe && (asking || (offered && offerState !== 'early') || (heatedNow && (fan.messages_since_last_step || 0) >= 10)));
-  const sending = Boolean(stepToOffer && wantsOut && (asking || interestNow >= (paidNext ? 6 : 3)));
+  const wantsOut = (decision.offer_next_ppv && offerState !== 'early') || (calmVibe && (asking || (offered && offerState !== 'early') || (heatedNow && (fan.messages_since_last_step || 0) >= 8)));
+  const sending = Boolean(stepToOffer && wantsOut && (asking || interestNow >= (paidNext ? 5 : 3)));
   // She wrote it without knowing that something goes out with it: let her write the lead-in.
   if (sending && !decision.offer_next_ppv && !offered) {
     const again = await regenerate(null, true).catch(() => null);

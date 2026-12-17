@@ -32,7 +32,7 @@
     max-height:130px; overflow:auto; background:#0e121a; border-radius:8px; padding:8px 10px; margin-top:8px; }
   .status { font-size:13px; color:var(--mut); margin-top:6px; }
   .status b { color:var(--txt); }
-  .err { color:var(--err); } .ok { color:var(--ok); }
+  .err { color:var(--err); } .ok { color:var(--ok); } .warn { color:var(--warn, #e8b64c); }
   a.dl { display:block; text-align:center; margin-top:10px; color:var(--acc); text-decoration:none; font-weight:700; }
   details { margin:0 0 12px; } summary { color:var(--mut); font-size:13px; }
   .hidden { display:none; }
@@ -230,7 +230,7 @@ $('imgBtn').onclick = async () => {
 async function pollImage() {
   const j = await getJob(jobId); const t = j.imageTask;
   if (t.status === 'done') {
-    $('imgStatus').innerHTML = '<span class="ok">✓ image ready</span>';
+    $('imgStatus').innerHTML = t.clean?.ok ? '<span class="ok">✓ image ready, metadata stripped</span>' : '<span class="warn">✓ image ready (metadata check found something)</span>';
     $('genImg').src = t.url; $('genImg').classList.remove('hidden');
     $('confirmBtn').classList.remove('hidden'); $('imgBtn').disabled = false; return;
   }
@@ -262,7 +262,7 @@ $('vidBtn').onclick = async () => {
 async function pollVideo() {
   const j = await getJob(jobId); const t = j.videoTask;
   if (t.status === 'done') {
-    $('vidStatus').innerHTML = '<span class="ok">✓ video ready</span>';
+    $('vidStatus').innerHTML = t.clean?.ok ? '<span class="ok">✓ video ready, metadata stripped</span>' : '<span class="warn">✓ video ready (metadata check found something)</span>';
     $('genVid').src = t.url; $('genVid').classList.remove('hidden');
     $('vidDl').href = t.url; $('vidDl').classList.remove('hidden');
     $('vidBtn').disabled = false; return;

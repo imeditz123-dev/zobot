@@ -52,7 +52,7 @@ export const VIDEO_MODELS = {
   kling40flash:{ path: 'kwaivgi/kling-v4.0-flash/image-to-video', label: 'Kling 4.0 Flash', range: [3, 20], rate: { any: 0.094 }, sound: 'always', aspect: ['16:9', '9:16', '1:1'] },
   kling40:     { path: 'kwaivgi/kling-v4.0/image-to-video', label: 'Kling 4.0', range: [3, 30], rate: { '720p': 0.157, '1080p': 0.235 }, sound: 'always', aspect: ['16:9', '9:16', '1:1'] },
   viduq4:      { path: 'vidu/q4/image-to-video', label: 'Vidu Q4', range: [3, 16], rate: { '720p': 0.095, '1080p': 0.12 }, sound: 'param', soundParam: 'generate_audio', soundMult: 1 },
-  wan30:       { path: 'alibaba/wan-3.0/image-to-video', label: 'Wan 3.0', range: [2, 30], rate: { '720p': 0.10, '1080p': 0.20 }, sound: 'param', soundParam: 'generate_audio', soundMult: 1, aspect: ['16:9', '9:16', '1:1', '4:3', '3:4'] },
+  happywan:    { path: 'alibaba/happywan/reference-to-video', label: 'Happy Wan', range: [2, 45], rate: { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 }, sound: 'param', soundParam: 'generate_audio', soundMult: 1, aspect: ['16:9', '9:16', '1:1', '4:3', '3:4'], refModel: true },
   seed20mini:  { path: 'bytedance/seedance-2.0-mini/image-to-video', label: 'Seedance 2.0 Mini', range: [4, 15], rate: { '720p': 0.12, '1080p': 0.30 }, sound: 'param', soundParam: 'generate_audio', soundMult: 1, aspect: ['16:9', '9:16', '4:3', '3:4', '1:1'] },
   seed20:      { path: 'bytedance/seedance-2.0/image-to-video', label: 'Seedance 2.0', range: [4, 15], rate: { '720p': 0.24, '1080p': 0.60 }, sound: 'param', soundParam: 'generate_audio', soundMult: 1, aspect: ['16:9', '9:16', '4:3', '3:4', '1:1'] },
 };
@@ -234,7 +234,9 @@ async function makeStill(job, req, sc, opts) {
     const up = await fetch(url);
     if (!up.ok) throw new Error(`could not download still (HTTP ${up.status})`);
     await pipeline(Readable.fromWeb(up.body), createWriteStream(p));
-    sc.still = { ...sc.still, status: 'done', path: p, url: fileUrl(req, registerFile(p, job.id)) };
+    logLine(job, `shop: scene ${sc.n} still ready, removing metadata…`);
+    const c = await cleanFile(p, join(job.dir, `shop_still_${sc.n}_${randomBytes(3).toString('hex')}_clean`));
+    sc.still = { ...sc.still, status: 'done', path: c.path, url: fileUrl(req, registerFile(c.path, job.id)), clean: c.verify };
     sc.clip = null;                                   // a new still makes the old clip stale
   } catch (e) {
     sc.still = { ...sc.still, status: 'error', error: e.message.slice(0, 300) };
@@ -257,7 +259,8 @@ async function makeClip(job, req, sc, opts) {
   const sound = Boolean(opts.sound) && M.sound !== null;
   const dur = clipSeconds(M, sc.len);
   const aspect = M.aspect ? (M.aspect.includes(nearestAspect(job.src.w, job.src.h)) ? nearestAspect(job.src.w, job.src.h) : (job.src.h >= job.src.w ? '9:16' : '16:9')) : null;
-  const input = { prompt: videoPrompt(S, sc, opts), image: sc.still.url, duration: dur,
+  const input = { prompt: M.refModel ? `Use Image 1 as the exact first frame. ${videoPrompt(S, sc, opts)}` : videoPrompt(S, sc, opts),
+    ...(M.refModel ? { reference_images: [sc.still.url] } : { image: sc.still.url }), duration: dur,
     ...(resolution ? { resolution } : {}), ...(aspect ? { aspect_ratio: aspect } : {}),
     ...(M.sound === 'param' ? { [M.soundParam]: sound } : {}) };
   sc.clip = { status: 'running', cost: r2(clipCost(M, sc.len, { resolution: resolution || '720p', sound })), model: M.label, dur };
@@ -268,7 +271,9 @@ async function makeClip(job, req, sc, opts) {
     const up = await fetch(url);
     if (!up.ok) throw new Error(`could not download clip (HTTP ${up.status})`);
     await pipeline(Readable.fromWeb(up.body), createWriteStream(p));
-    sc.clip = { ...sc.clip, status: 'done', path: p, url: fileUrl(req, registerFile(p, job.id)) };
+    logLine(job, `shop: scene ${sc.n} clip ready, removing metadata…`);
+    const c = await cleanFile(p, join(job.dir, `shop_clip_${sc.n}_${randomBytes(3).toString('hex')}_clean`));
+    sc.clip = { ...sc.clip, status: 'done', path: c.path, url: fileUrl(req, registerFile(c.path, job.id)), clean: c.verify };
   } catch (e) {
     sc.clip = { ...sc.clip, status: 'error', error: e.message.slice(0, 300) };
   }
@@ -360,7 +365,7 @@ function publicState(job) {
 function readOpts(b) {
   return {
     stillModel: STILL_MODELS[b.stillModel] ? b.stillModel : 'nano', stillRes: b.stillRes === '2k' ? '2k' : '1k',
-    videoModel: VIDEO_MODELS[b.videoModel] ? b.videoModel : 'kling26pro', resolution: b.resolution === '1080p' ? '1080p' : '720p',
+    videoModel: VIDEO_MODELS[b.videoModel] ? b.videoModel : 'kling26pro', resolution: '720p',
     sound: Boolean(b.sound), removeText: b.removeText !== false,
     outfitMode: b.outfitMode === 'custom' ? 'custom' : 'auto', outfit: String(b.outfit || '').slice(0, 300),
     refUrls: Array.isArray(b.refUrls) ? b.refUrls.slice(0, 13) : [],

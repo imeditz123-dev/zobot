@@ -112,6 +112,9 @@
   .pick { display:grid; grid-template-columns:96px 1fr; gap:10px; background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; }
   .pick img, .pick .noimg { width:96px; height:170px; object-fit:cover; border-radius:8px; background:#151b26; display:flex; align-items:center; justify-content:center; font-size:28px; }
   .pick .stats { font-size:13px; color:var(--mut); margin:4px 0; } .why { font-size:14px; margin:4px 0 8px; }
+  .plan { background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin-top:8px; }
+  .plan .prow { display:grid; grid-template-columns:150px 1fr; gap:10px; padding:7px 0; border-top:1px solid var(--line); font-size:14px; }
+  .plan .prow:first-child { border-top:0; } .plan .prow b { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
   body[data-mode="variants"] .m-video, body[data-mode="variants"] .m-image, body[data-mode="variants"] .m-landing, body[data-mode="variants"] .m-shop, body[data-mode="variants"] .m-novar { display:none !important; }
   .bub { border-radius:12px; padding:9px 12px; margin:8px 0; font-size:15px; overflow-wrap:anywhere; background:#0e121a; border:1px solid var(--line); } .bub.me { margin-left:15%; background:#1b2332; }
   .tag { font-size:11px; font-weight:800; padding:2px 8px; border-radius:99px; background:var(--acc); color:#07101f; margin-left:4px; }
@@ -147,7 +150,7 @@
 <!-- ============ LANDING ============ -->
 <div class="m-landing">
   <button class="choice" id="goVideo"><span class="big">🎬</span><b>Recreate a video</b>
-    <span>TikTok / IG / X link → trim & crop → your model → Wan 3.0 video</span></button>
+    <span>TikTok / IG / X link → trim & crop → your model → Happy Wan video</span></button>
   <button class="choice" id="goImage"><span class="big">🖼️</span><b>Recreate an image</b>
     <span>Reference photo → your face / body / outfit → Nano Banana Pro, GPT Image 2 or Wan 2.7 Edit</span></button>
   <button class="choice" id="goShop"><span class="big">🛍️</span><b>TikTok Shop recreate</b>
@@ -392,7 +395,7 @@
 
 <!-- ============ 5. GENERATE ============ -->
 <div class="card locked m-video" id="c5">
-  <div class="step">5 · Generate with Wan 3.0</div>
+  <div class="step">5 · Generate with Happy Wan</div>
   <label>Resolution</label>
   <div class="chips" id="resChips"></div>
   <label>Output aspect ratio</label>
@@ -548,7 +551,7 @@ const store = { get:(k,d='')=>{ try { return localStorage.getItem(k) ?? d; } cat
 const qs = new URLSearchParams(location.search);
 const fmt = (s) => (Math.max(0, s || 0)).toFixed(1) + 's';
 const WAN_ASPECTS = ['9:16','1:1','16:9','4:3','3:4'];
-const PRICES = { '480p':0.07, '720p':0.14, '1080p':0.28 };
+const PRICES = { '480p':0.0475, '720p':0.095, '1080p':0.19 };
 // Wan bills the seconds of the original clip and the seconds of the new video.
 const wanPrice = (r, inSec, outSec = Math.max(2, Math.min(15, Math.round(inSec)))) => PRICES[r] * (Math.min(15, Math.max(1, Math.ceil(inSec - 0.05))) + outSec);
 const TEMPLATES = [
@@ -592,7 +595,7 @@ let jobId = null, job = null, pollT = null;
 let crop = { x:0, y:0, w:1, h:1 }, aspectMode = 'orig', zoom = 1;
 let startT = 0, endT = 0;
 let library = [], selected = JSON.parse(store.get('recreate_sel','[]') || '[]'), roleFilter = 'all';
-let tpl = store.get('recreate_tpl','faceswap'), res = store.get('recreate_res','720p');
+let tpl = store.get('recreate_tpl','faceswap'), res = '720p';
 let outAspect = null, outAspectTouched = false, durTouched = false;
 let mode = 'landing';                                   // 'landing' | 'video' | 'image'
 let imgJobId = null, imgJob = null, imgPollT = null;    // image mode has its own job (reference photo + results)
@@ -1207,8 +1210,8 @@ function setOutAspectDefault() {
   buildOutAsp();
 }
 function buildRes() {
-  $('resChips').innerHTML = Object.keys(PRICES).map((r) => `<button class="chip${r===res?' on':''}" data-r="${r}">${r}</button>`).join('');
-  $('resChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { res = b.dataset.r; store.set('recreate_res', res); buildRes(); updateCost(); });
+  $('resChips').innerHTML = `<button class="chip on" data-r="720p">720p</button>`;
+  $('resChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { res = '720p'; store.set('recreate_res', res); buildRes(); updateCost(); });
 }
 function buildOutAsp() {
   $('outAspChips').innerHTML = WAN_ASPECTS.map((a) => `<button class="chip${a===outAspect?' on':''}" data-a="${a}">${a}</button>`).join('');
@@ -1248,7 +1251,7 @@ $('genBtn').onclick = async () => {
       ...(rotNow ? { outfitName: rotNow.name && rotNow.name !== 'ref' ? rotNow.name : rotNow.id } : {}),
     });
     if (rotNow) markOutfitUsed();
-    setStatus('genStatus', `<span class="spin"></span>Rendering on Wan 3.0 (usually 1 to 6 minutes). Cost about $${r.params.cost}. You can keep this open.`);
+    setStatus('genStatus', `<span class="spin"></span>Rendering on Happy Wan (usually 1 to 6 minutes). Cost about $${r.params.cost}. You can keep this open.`);
     pendingPrompts[r.genId] = prompt;
     poll();
   } catch (e) { setStatus('genStatus', e.message, 'err'); }
@@ -1358,7 +1361,7 @@ function setMode(m) {
   }
   mode = m;
   document.body.dataset.mode = m;
-  $('subLine').textContent = m === 'video' ? 'Link → trim & crop → your model → Wan 3.0'
+  $('subLine').textContent = m === 'video' ? 'Link → trim & crop → your model → Happy Wan'
     : m === 'image' ? 'Reference photo → your model → Nano Banana Pro / GPT Image 2 / Wan 2.7'
     : m === 'shop' ? 'Shop video → same scenes with your model + the product'
     : m === 'variants' ? 'One video → audience-targeted copies for trial reels'
@@ -1653,7 +1656,7 @@ async function dApi(path, body) {
 }
 let D = null, dPollT = null, dSig = '';
 let dAud = (() => { try { return JSON.parse(store.get('daily_aud', '[]')) || []; } catch { return []; } })();
-let dRes = store.get('daily_res', '720p');
+let dRes = '720p';
 const kfmt = (n) => n == null ? '?' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n);
 async function dLoad() {
   clearTimeout(dPollT);
@@ -1807,7 +1810,7 @@ $('tGo').onclick = async () => {
 };
 
 // ---- extra photos ----
-const P_ROLES = [['top', 'Her top'], ['bottoms', 'Her bottoms'], ['shoes', 'Her shoes'], ['other', 'Other person\'s outfit'], ['more', 'Something else']];
+const P_ROLES = [['top', 'Her top'], ['bottoms', 'Her bottoms'], ['shoes', 'Her shoes'], ['face', "Another person's face"], ['other', 'Other person\'s outfit'], ['more', 'Something else']];
 let P = null;                       // { id: the video, role, file | data }
 function pOpen(x) {
   P = { id: x.id, hasGuy: x.hasGuy, role: 'top', file: '', data: '' };
@@ -1817,9 +1820,9 @@ function pOpen(x) {
 }
 function pClose() { P = null; $('pSheet').classList.add('hidden'); }
 function pDraw() {
-  $('pRoles').innerHTML = P_ROLES.filter(([k]) => k !== 'other' || P.hasGuy).map(([k, l]) => `<button class="chip${k === P.role ? ' on' : ''}" data-k="${k}">${l}</button>`).join('');
+  $('pRoles').innerHTML = P_ROLES.filter(([k]) => !['other', 'face'].includes(k) || P.hasGuy).map(([k, l]) => `<button class="chip${k === P.role ? ' on' : ''}" data-k="${k}">${l}</button>`).join('');
   $('pRoles').querySelectorAll('.chip').forEach((b) => b.onclick = () => { P.role = b.dataset.k; pDraw(); });
-  $('pNoteHint').textContent = P.role === 'more' ? '(needed: hair, jewelry, colors already in the video)' : '(optional)';
+  $('pNoteHint').textContent = P.role === 'more' ? '(needed: who or what it is for)' : P.role === 'face' ? '(who it is for, e.g. the guy on the right)' : '(optional)';
   $('pGrid').innerHTML = (P.data ? `<div class="tile sel"><img src="${P.data}" alt="your upload"><div class="role">your upload</div></div>` : '')
     + library.map((i) => `<div class="tile${P.file === i.file ? ' sel' : ''}" data-f="${esc(i.file)}"><img src="${esc(i.thumb)}" alt="${esc(i.name)}" loading="lazy"><div class="role">${esc(i.name)}</div></div>`).join('');
   $('pGrid').querySelectorAll('[data-f]').forEach((t) => t.onclick = () => { P.file = t.dataset.f; P.data = ''; pDraw(); });
@@ -1841,23 +1844,39 @@ $('pGo').onclick = async () => {
 };
 // Swap in the new state of one video and draw it again.
 function dTake(x) { const i = D.drops.findIndex((d) => d.id === x.id); if (i >= 0) D.drops[i] = x; dSig = ''; renderD(); }
+function planHtml(x) {
+  const v = (k) => twistVal(x, k);
+  const scene = [x.summary, x.moment && `What happens: ${x.moment}`].filter(Boolean).join(' ') || 'The scene from the clip.';
+  const who = x.hasGuy ? (v('other') ? `Girl + guy (${v('other')})` : 'Girl + guy') : 'Girl only';
+  const swaps = [`${v('her') || 'The main woman'} → your model, with her face and hair from your saved photos`];
+  if (x.hasGuy) swaps.push(`${v('other') || 'The man'} → your male model with dreadlocks`);
+  const clothes = [v('lower') && `Her bottoms or shoes: ${v('lower')}`, v('swap') && `Already in the scene: ${v('swap')}`].filter(Boolean).join('. ') || 'Keep what she wears in the clip.';
+  const maleRef = x.hasGuy && !/\b(wom[ae]n|girls?|girlfriend|lady|ladies|female)\b/i.test(v('guy'));
+  const special = [maleRef && 'Your male model photo with sweatpants and bulge is added automatically for him.', x.removeText && 'All on-screen text, captions and emojis are removed.'].filter(Boolean).join(' ') || 'None.';
+  const row = (label, text) => `<div class="prow"><b>${label}</b><span>${esc(text)}</span></div>`;
+  return `<div class="plan"><h4 style="margin-top:0">AI Plan:</h4>
+    ${row('Scene description', scene)}${row('Who is in the video', who)}${row('Face swaps required', swaps.join(' · '))}
+    ${row('Clothing / body details', clothes)}${row('Camera & movement', 'Same camera angle, movement, timing and expressions as the clip.')}
+    ${row('Special additions', special)}</div>`;
+}
 function twistHtml(x) {
   return `${x.notice ? `<div class="status err">❌ ${esc(x.notice)}</div>` : ''}${x.twistWhy ? `<div class="why">${esc(x.twistWhy)}</div>` : ''}<div class="status">${x.brain ? `🧠 Based on ${x.brain} of your own reels` : '🧠 Not based on your reels yet, they are not analyzed'}</div>
+    ${planHtml(x)}
     <h4>Tell the AI what to change</h4>
     ${(x.asks || []).length ? `<div class="why">You: ${esc(x.asks.at(-1))}</div>` : ''}${x.reply ? `<div class="status ok">${esc(x.reply)}</div>` : ''}
     <textarea rows="2" maxlength="500" data-tw="ask" data-id="${x.id}" aria-label="Tell the AI what to change" placeholder="e.g. the main person is the one on the left, or: swap the guy for a girl">${esc(dEdit[x.id]?.ask || '')}</textarea>
-    <div class="links"><button data-fix="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>${dBusy[x.id] ? '<span class="spin"></span>Changing the plan, about 20 seconds…' : '✨ Fix the plan (free)'}</button></div>
+    <div class="links"><button data-fix="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>${dBusy[x.id] ? '<span class="spin"></span>Applying every change, about 20 seconds…' : '✨ Fix the plan for free'}</button></div>
     <h4>The clip it will copy</h4>
     <details><summary>Watch it, ${fmt(x.clip.dur)}</summary><video class="result" src="${x.clip.url}" playsinline controls loop preload="none"></video></details>
     <div class="links"><button data-trim="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>✂️ Trim or crop</button></div><div class="status">After a new trim the AI makes a new plan for that part, free.</div>
     <h4>Photos it will use</h4>${refsHtml(x)}
-    <div class="links"><button data-photo="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>➕ Add a photo</button></div>
-    <h4>Changes in the render</h4><div class="status">Only people and clothes. Empty a box to leave that part alone.</div>${TWIST.filter(([k]) => x.hasGuy || (k !== 'guy' && k !== 'other')).map(([k, label]) => `<label>${label}<textarea rows="3" maxlength="260" data-tw="${k}" data-id="${x.id}">${esc(twistVal(x, k))}</textarea></label>`).join('')}
+    <div class="links"><button data-photo="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>➕ Add a photo or face</button></div>
+    <h4>Edit the plan</h4><div class="status">Change any box and the final prompt follows. Empty a box to leave that part alone.</div>${TWIST.filter(([k]) => x.hasGuy || (k !== 'guy' && k !== 'other')).map(([k, label]) => `<label>${label}<textarea rows="3" maxlength="260" data-tw="${k}" data-id="${x.id}">${esc(twistVal(x, k))}</textarea></label>`).join('')}
     <h4>Texts to split test</h4><div class="status">One copy per line, added after the render. You also always get one copy without any text.</div>
     <textarea rows="15" data-tw="texts" data-id="${x.id}" aria-label="Texts to split test, one per line">${esc(twistVal(x, 'texts'))}</textarea>
-    <h4>Final prompt for Wan 3.0</h4><div class="status">Updates when you change something above.</div><div class="prompt">${esc(x.prompt)}</div>
-    <h4>Quality</h4><div class="chips">${Object.keys(PRICES).map((r) => `<button class="chip${r === x.resolution ? ' on' : ''}" data-q="${r}" data-id="${x.id}">${r} · ${money2(wanPrice(r, x.clip.dur))}</button>`).join('')}</div>
-    <div class="status">Wan bills the seconds of the original clip and of the new video.${creditNote(x.estimate)}</div>
+    <h4>Final prompt for Happy Wan</h4><div class="status">Updates when you change something above.</div><div class="prompt">${esc(x.prompt)}</div>
+    <h4>Quality</h4><div class="chips"><button class="chip on">720p · ${money2(wanPrice('720p', x.clip.dur))}</button></div>
+    <div class="status">Happy Wan bills the seconds of the original clip and of the new video.${creditNote(x.estimate)}</div>
     <div class="links"><button data-render="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>🎬 Render, about ${money2(x.estimate)}</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`;
 }
 const typingTwist = () => Boolean(document.activeElement?.dataset.tw);
@@ -1979,10 +1998,10 @@ function renderD() {
     const a = b.dataset.a; if (dAud.includes(a)) dAud = dAud.filter((x) => x !== a); else if (dAud.length < 6) dAud.push(a);
     store.set('daily_aud', JSON.stringify(dAud)); renderD();
   });
-  $('dResChips').innerHTML = ['480p','720p','1080p'].map((r) => `<button class="chip${r === dRes ? ' on' : ''}" data-r="${r}">${r} · up to ${money2(wanPrice(r, 15))}</button>`).join('');
+  $('dResChips').innerHTML = `<button class="chip on" data-r="720p">720p · up to ${money2(wanPrice('720p', 15))}</button>`;
   $('dBal').innerHTML = `The price is for a 15 s clip, shorter clips cost less.${D.balance == null ? '' : ` WaveSpeed credits left: <b>${money2(D.balance)}</b>`}`;
-  $('dResChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { dRes = b.dataset.r; store.set('daily_res', dRes); renderD(); });
-  setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, guy's build <b>${esc(D.pins.guy)}</b> (only when a guy is in the video). You see the photos, the prompt and every text before you pay. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
+  $('dResChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { dRes = '720p'; store.set('daily_res', dRes); renderD(); });
+  setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, male model face + sweatpants bulge <b>${esc(D.pins.guy)}</b> (added automatically when a guy is in the video). You see the photos, the prompt and every text before you pay. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
   $('dPicks').innerHTML = D.picks.map(pickHtml).join('');
   wirePicks($('dPicks')); renderTaste();
   if (dHist.length) renderChat();
@@ -2008,7 +2027,7 @@ function renderD() {
 async function dMake(body) {
   const removeText = $('dNoText').checked, review = $('dReview').checked;
   const auds = dAud.length ? dAud : D.audiences.slice(0, 4);
-  if (!review && !confirm(`Make this video?\n\nWan 3.0 ${dRes}, up to about ${money2(wanPrice(dRes, 15))} (15 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen one copy without text and 5 or more with different texts, for Instagram + TikTok (free).`)) return;
+  if (!review && !confirm(`Make this video?\n\nHappy Wan ${dRes}, up to about ${money2(wanPrice(dRes, 15))} (15 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen one copy without text and 5 or more with different texts, for Instagram + TikTok (free).`)) return;
   try { tSeen.add((await dApi('/make', { ...body, audiences: auds, resolution: dRes, removeText, review })).id); dLoad(); $('d3').scrollIntoView({ behavior: 'smooth' }); }
   catch (e) { alert(e.message); }
 }

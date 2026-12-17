@@ -15,8 +15,11 @@
 
 import express from 'express';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
-import { createReadStream, existsSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import { cleanFile } from './clean.js';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { config } from './config.js';
@@ -61,6 +64,26 @@ function logLine(job, msg) {
   job.log.push(msg);
   if (job.log.length > 100) job.log.shift();
   console.log(`[reels ${job.id.slice(0, 8)}] ${msg}`);
+}
+
+// Every generated file is stripped of metadata + verified before the app shows it.
+async function cleanResult(job, req, url, name) {
+  const raw = join(job.dir, `${name}_raw`);
+  let last;
+  for (let a = 1; a <= 3; a++) {
+    try {
+      const up = await fetch(url);
+      if (!up.ok) throw new Error(`HTTP ${up.status}`);
+      await pipeline(Readable.fromWeb(up.body), createWriteStream(raw));
+      last = null; break;
+    } catch (e) { last = e; await sleep(2000 * a); }
+  }
+  if (last) throw new Error(`could not download the result (${last.message})`);
+  const c = await cleanFile(raw, join(job.dir, `${name}_clean`));
+  logLine(job, c.verify.ok ? `metadata removed and verified clean (${c.removed.join(', ') || 'nothing was there'})`
+    : `metadata check found: ${c.verify.problems.join(', ')}`);
+  const token = registerFile(c.path);
+  return { url: `${publicBase(req)}/r/${token}`, clean: c.verify };
 }
 
 // ---- public file serving (so WaveSpeed can fetch our local frames/reel/reference) ----
@@ -361,7 +384,9 @@ export function mountReels(app) {
       };
       logLine(job, `image gen (${IMAGE_MODEL})…`);
       const url = await wavespeedRun(IMAGE_MODEL, input, { timeoutMs: 180000 });
-      job.imageTask = { status: 'done', url, error: null };
+      logLine(job, 'image ready, removing metadata…');
+      const out = await cleanResult(job, req, url, 'result_image');
+      job.imageTask = { status: 'done', url: out.url, clean: out.clean, error: null };
       logLine(job, 'image ready');
     } catch (e) {
       job.imageTask = { status: 'error', url: null, error: e.message };
@@ -392,7 +417,9 @@ export function mountReels(app) {
       };
       logLine(job, `video gen (${VIDEO_MODEL})…`);
       const url = await wavespeedRun(VIDEO_MODEL, input, { timeoutMs: 480000 });
-      job.videoTask = { status: 'done', url, error: null };
+      logLine(job, 'video ready, removing metadata…');
+      const out = await cleanResult(job, req, url, 'result_video');
+      job.videoTask = { status: 'done', url: out.url, clean: out.clean, error: null };
       logLine(job, 'video ready');
     } catch (e) {
       job.videoTask = { status: 'error', url: null, error: e.message };

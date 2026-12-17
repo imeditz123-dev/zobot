@@ -243,6 +243,27 @@ export async function botSentUuids(fan_uuid) {
   return set;
 }
 
+// --- What works on high spenders ---------------------------------
+// A few short excerpts from the chats of the fans who spent the most. Cached for 6 h: it is only a
+// style reference for the model, so it does not need to be fresh every reply.
+let _spendExamples = '', _spendAt = 0;
+export async function highSpenderExamples() {
+  if (_spendExamples && Date.now() - _spendAt < 6 * 3600_000) return _spendExamples;
+  try {
+    const { data: fans } = await db.from('fans').select('uuid')
+      .gt('total_spend_cents', 0).order('total_spend_cents', { ascending: false }).limit(3);
+    const blocks = [];
+    for (const f of fans || []) {
+      const rows = (await recentMessages(f.uuid, 14)).filter((m) => m.content && !m.content.startsWith('📎'));
+      if (rows.length < 4) continue;
+      blocks.push(rows.map((m) => `${m.role === 'fan' ? 'HIM' : 'YOU'}: ${m.content}`).join('\n'));
+    }
+    if (blocks.length) _spendExamples = blocks.join('\n\n---\n\n').slice(0, 5000);
+    _spendAt = Date.now();
+  } catch {}
+  return _spendExamples;
+}
+
 // --- PPV --------------------------------------------------------
 export async function startingStoryline() {
   const c = cacheGet('prog:starting', PROG_TTL);

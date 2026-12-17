@@ -6,9 +6,9 @@
 //   2. Edit: trim (Wan reference videos must be 1 to 15 s) + crop (aspect presets, freeform,
 //      zoom/pan). Rendered server-side with ffmpeg.
 //   3. Pick reference images from your library (Supabase Storage, tiny thumbs for the grid).
-//   4. Prompt: pick a template, Gemini writes a Wan 3.0 prompt that refers to inputs by
+//   4. Prompt: pick a template, Gemini writes a Happy Wan prompt that refers to inputs by
 //      position ("Image 1", "Video 1") using what it sees in the refs + the clip.
-//   5. WaveSpeed alibaba/wan-3.0-prime/reference-to-video renders the result.
+//   5. WaveSpeed alibaba/happywan/reference-to-video renders the result.
 //
 // Egress rules (learned the hard way): videos NEVER go through Supabase. They live as temp
 // files on Railway and are served to WaveSpeed via unguessable public tokens at /rf/:token.
@@ -33,13 +33,13 @@ import { noteGemini } from './alerts.js';
 // ---- knobs ----
 const WORK_ROOT = process.env.RECREATE_WORK_DIR || join(tmpdir(), 'recreate-jobs');
 const FFPROBE = process.env.FFPROBE_BIN || 'ffprobe';
-const WAN_MODEL = process.env.RECREATE_VIDEO_MODEL || 'alibaba/wan-3.0-prime/reference-to-video';
+const WAN_MODEL = process.env.RECREATE_VIDEO_MODEL || 'alibaba/happywan/reference-to-video';
 const VISION_MODEL = process.env.RECREATE_VISION_MODEL || 'gemini-2.5-flash';
 const BUCKET = 'ref-library';
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;         // temp videos are deleted after 6 h
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
-const PRICE_PER_SEC = { '480p': 0.07, '720p': 0.14, '1080p': 0.28 };
-// Wan bills the seconds of the reference clip (1 to 15, rounded up) as well as the seconds of the new video.
+const PRICE_PER_SEC = { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 };
+// Happy Wan bills the seconds of the reference clip (1 to 15, rounded up) as well as the seconds of the new video.
 const wanCost = (resolution, inSec, outSec) => +(PRICE_PER_SEC[resolution] * (Math.min(15, Math.max(1, Math.ceil(inSec - 0.05))) + outSec)).toFixed(2);
 const WAN_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
@@ -498,7 +498,7 @@ const TEMPLATES = {
   custom: '',
 };
 
-const PROMPT_SYSTEM = `You write prompts for the Alibaba Wan 3.0 reference-to-video model.
+const PROMPT_SYSTEM = `You write prompts for the Alibaba Happy Wan reference-to-video model.
 Inputs are referred to ONLY by position: "Image 1", "Image 2", ... (the reference images, in the
 exact order listed below) and "Video 1" (the source clip). Use those exact names.
 
@@ -856,7 +856,7 @@ export function mountRecreate(app) {
     job.gens.unshift(gen);
     res.json({ genId: gen.id, params: gen.params });
     try {
-      logLine(job, `Wan 3.0: ${resolution} ${aspect} ${duration}s, ${refUrls.length} ref image(s)…`);
+      logLine(job, `Happy Wan: ${resolution} ${aspect} ${duration}s, ${refUrls.length} ref image(s)…`);
       gen.params.cost = (await wavespeedCheck(WAN_MODEL, input)) ?? gen.params.cost;
       const rawUrl = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
       logLine(job, 'video ready, removing metadata…');
@@ -871,7 +871,7 @@ export function mountRecreate(app) {
   // Download a finished result through us (lets the phone save it). Only our own outputs.
   // ---- missed renders: WaveSpeed keeps every result for 7 days, even if this app restarted ----
   const MODEL_LABEL = {
-    [WAN_MODEL]: 'Wan 3.0 video', 'alibaba/wan-3.0/reference-to-video': 'Wan 3.0 video',
+    [WAN_MODEL]: 'Happy Wan video', 'alibaba/wan-3.0-prime/reference-to-video': 'Wan 3.0 video', 'alibaba/wan-3.0/reference-to-video': 'Wan 3.0 video',
     ...Object.fromEntries(Object.values(IMAGE_MODELS).map((m) => [m.path, m.label])),
   };
   const wsKey = () => process.env.WAVESPEED_API_KEY || '';

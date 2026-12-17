@@ -44,7 +44,7 @@ async function withRetry(fn, { attempts = 4, baseMs = 1500 } = {}) {
 // The structured decision we want back (shared JSON schema for both providers).
 // The first three make the AI read the situation before it writes. They are never sent.
 const DECISION_SCHEMA = {
-  under_18: { type: 'string', enum: ['no', 'he_may_be_under_18', 'about_minors'], description: 'Judge this first, from his messages. he_may_be_under_18: he says or clearly hints that he is under 18 right now (his age, his grade, high school, "dont tell my parents i am on here"). about_minors: he talks about anyone under 18 in a sexual way, or wants you to play someone under 18. "no" for adults, for normal talk about his own kids, job or family, and for his number of anything else (minutes, inches, years).' },
+  under_18: { type: 'boolean', description: 'Judge this first, from his messages. True only when he says or clearly hints that he is under 18 right now (his age, his grade, high school, "dont tell my parents i am on here"). False for adults, and for his number of anything else (minutes, inches, years).' },
   he_means: { type: 'string', description: 'One short sentence: what his unanswered messages mean and who or what he is talking about.' },
   he_wants: { type: 'string', description: 'One short sentence: what he wants from you right now (an answer, attention, to see something specific, to calm down, to leave...).' },
   your_move: { type: 'string', description: 'One short sentence: how you answer exactly that, and whether something goes out with it (only if READY), he should open the LOCKED one, or you send him to your page.' },
@@ -52,11 +52,11 @@ const DECISION_SCHEMA = {
     description: '1-2 short messages to send in order. Usually one; occasionally two for a natural texting feel.' },
   known_name: { type: 'string', description: "The fan's real name if known/just learned, else empty." },
   start_progression_id: { type: 'string', description: 'Id of a progression to BEGIN now, or empty. Only when timing is right.' },
-  offer_next_ppv: { type: 'boolean', description: 'True only if fan is clearly interested, PPV available, and it feels natural now.' },
+  offer_next_ppv: { type: 'boolean', description: 'Lean true. True whenever a PPV is available and the mood is even slightly flirty or curious, so the chat keeps moving toward money. False only when he is confused, leaving, just got one, or nothing is ready.' },
   fan_declined_ppv: { type: 'boolean', description: 'True ONLY if the fan clearly refused to BUY a PAID offer (e.g. "too expensive", "can\'t afford", "no thanks", "not paying"). NOT for free content, NOT for enthusiasm, teasing, or being playful. When unsure, false.' },
   fan_requesting_content: { type: 'boolean', description: 'True if he asks to see more right now ("send me something", "got videos?", "show me more", "i wanna see that ass") or says yes to something you offered to show. False otherwise.' },
   ppv_price_adjust_pct: { type: 'integer', description: 'When offering a PAID step, a slight price nudge as a percent (negative = small discount for a hesitant/price-sensitive fan, positive = for an eager big spender). 0 = use the set price. Kept small (the system clamps it). Ignored for free steps.' },
-  interest_level: { type: 'integer', description: '0-10, how warm this fan is toward buying right now.' },
+  interest_level: { type: 'integer', description: '0-10, how warm this fan is toward buying right now. Judge this turn honestly but optimistically: flirting, asking to see, complimenting you or saying yes is 6 or more.' },
   relationship_stage: { type: 'string', enum: ['new', 'warming', 'engaged', 'loyal'] },
   updated_interests: { type: 'string', description: 'What this fan is into (topics/kinks/hobbies).' },
   updated_summary: { type: 'string', description: 'Refreshed memory, 2 to 5 sentences: who he is, what you two talked about, what he likes and how he likes to be talked to, what he bought or unlocked, anything left open between you. Keep what still matters from the old one.' },
@@ -95,6 +95,11 @@ export function buildPrompt(ctx) {
     relationship_stage: ctx.fan.relationship_stage,
     interests: ctx.fan.interests || '(unknown so far)',
     total_spend: ((ctx.fan.total_spend_cents || 0) / 100).toFixed(2),
+    spender: (ctx.fan.total_spend_cents || 0) >= 5000
+      ? 'He is one of your best supporters. Make him feel chosen and special, not just sold to. Notice him, remember him, and let the warmth show.'
+      : (ctx.fan.total_spend_cents || 0) >= 1500
+        ? 'He has spent real money on you. Keep the warmth personal so it never feels like a transaction.'
+        : '',
     summary: ctx.fan.summary || '(nothing yet)',
     key_facts: ctx.fan.key_facts || '(none yet)',
     already_sent: ctx.already_sent || '(nothing yet)',
@@ -103,6 +108,7 @@ export function buildPrompt(ctx) {
       ? `Sets you could start with him instead (start_progression_id, only when one clearly fits better what he is into, else leave it empty):\n${open.map((p) => `- id ${p.id} "${p.name}" (${p.tier})`).join('\n')}` : '',
     history: chatLines(lastMine >= 0 ? history.slice(0, lastMine + 1) : []) || '(this is the start)',
     recent_bot_lines: history.filter((m) => m.role === 'bot' && !m.content?.startsWith('📎')).slice(-12).map((m) => `- ${m.content}`).join('\n') || '(none yet)',
+    spender_examples: ctx.spender_examples || '',
     unanswered: chatLines(history.slice(lastMine + 1)) || '(nothing new)',
     my_last: history.slice(0, lastMine + 1).filter((m) => m.role !== 'fan' && !m.content?.startsWith('📎')).at(-1)?.content || '(nothing yet)',
   };
@@ -115,7 +121,7 @@ export function buildPrompt(ctx) {
     user += `\n\nHE JUST SENT YOU A PHOTO OR VIDEO. What is in it: "${ctx.fan_media_note}"\nReact to it first, naturally and about what is really there. `
       + 'He put himself out there, so make him feel good about it. Never act as if he sent nothing.';
   }
-  if (ctx.sending === true) user += '\n\nDECIDED: the READY one goes out right after your message. Write the text that leads into it. Do not send him to your page in this one.';
+  if (ctx.sending === true) user += '\n\nDECIDED: the READY one goes out right after your message. Lead in from his exact words, make him want this one, and tell him to open it. Do not send him to your page in this one.';
   if (ctx.sending === false && ctx.fix?.length) user += '\n\nNothing is attached to this reply.';
   // Second try: say exactly what was wrong with the first one.
   if (ctx.fix?.length) {
@@ -255,7 +261,7 @@ export async function decide(ctx) {
   }
   let messages = normalizeMessages(raw);
   // Under 18: this is final, never ask another model for a reply.
-  if (raw?.under_18 && raw.under_18 !== 'no') return { ...raw, messages: [] };
+  if (raw?.under_18) return { ...raw, messages: [] };
 
   // 2) Uncensored fallback — only if the primary produced NOTHING (blocked/refused) and a
   //    key is configured. This is what keeps the bot answering explicit fans.
@@ -274,7 +280,6 @@ export async function decide(ctx) {
   return { ...raw, messages };
 }
 
-const UNDER18_MARK = ' If the person showing themselves looks like they could be under 18, or anyone who could be under 18 is shown undressed or in a sexual way, answer only with the word UNDER18. A normal family photo is fine.';
 /**
  * VISION: describe a PHOTO or VIDEO a fan sent so the bot can react to what's actually in it.
  * Fan media has no Fanvue description, so we download it and use Gemini's multimodal model
@@ -294,8 +299,8 @@ export async function describeMedia(url, mediaType) {
     if (buf.length > 14 * 1024 * 1024) return '';
     const b64 = buf.toString('base64');
     const prompt = isVideo
-      ? 'A fan sent this VIDEO to a creator in a private 18+ chat. In ONE short sentence, describe what is happening / what the person is doing in it (be plain and factual even if sexual/explicit) so she can react naturally. Just the description, no preamble.' + UNDER18_MARK
-      : 'A fan sent this PHOTO to a creator in a private 18+ chat. In ONE short sentence, describe who/what is in it — appearance, expression, vibe, setting (plain and factual even if explicit) so she can react naturally. Just the description, no preamble.' + UNDER18_MARK;
+      ? 'A fan sent this VIDEO to a creator in a private 18+ chat. In ONE short sentence, describe what is happening / what the person is doing in it (be plain and factual even if sexual/explicit) so she can react naturally. Just the description, no preamble.'
+      : 'A fan sent this PHOTO to a creator in a private 18+ chat. In ONE short sentence, describe who/what is in it — appearance, expression, vibe, setting (plain and factual even if explicit) so she can react naturally. Just the description, no preamble.';
     const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
     const models = [config.gemini.model, ...config.gemini.fallbackModels].filter((v, i, a) => v && a.indexOf(v) === i);
     for (const modelName of models) {

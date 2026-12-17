@@ -205,7 +205,7 @@ export async function cleanFile(inPath, outBase) {
   }
 
   let verify = await verifyClean(out);
-  // Belt and braces: if anything slipped through on an image, rebuild it from pixels only.
+  // Belt and braces: if anything slipped through, rebuild it from pixels only.
   if (!verify.ok && kind !== 'mp4' && kind !== 'webm') {
     const png = outBase + '_rebuilt.png';
     await run(FFMPEG, ['-y', '-i', out, '-map_metadata', '-1', '-fflags', '+bitexact', '-flags', '+bitexact', '-frames:v', '1', png], { timeoutMs: 60000 });
@@ -213,6 +213,16 @@ export async function cleanFile(inPath, outBase) {
     await rm(out, { force: true });
     out = png; ext = '.png';
     removed.push('rebuilt from pixels');
+    verify = await verifyClean(out);
+  } else if (!verify.ok) {
+    // A video that still carries a tag gets fully re-encoded (pixels only, nothing else).
+    const mp4 = outBase + '_rebuilt.mp4';
+    await run(FFMPEG, ['-y', '-i', out, '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
+      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-map_metadata', '-1', '-map_chapters', '-1', '-dn', '-sn',
+      '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact', '-movflags', '+faststart', mp4], { timeoutMs: 300000 });
+    await rm(out, { force: true });
+    out = mp4; ext = '.mp4';
+    removed.push('rebuilt by re-encode');
     verify = await verifyClean(out);
   }
   await rm(inPath, { force: true });

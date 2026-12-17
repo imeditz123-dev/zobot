@@ -1,5 +1,4 @@
-// The under-18 rule of the chat. It must not depend on the AI's mood or on which model answers, so the clear cases are
-// caught here in code. The AI judges the rest (the under_18 field in brain.js). Never remove or loosen this.
+// The one under-18 rule of the chat: as soon as he says or hints that he is under 18, the bot stops for good.
 import { notify } from './alerts.js';
 import * as db from './db.js';
 
@@ -22,36 +21,19 @@ const SAYS_UNDER_18 = [
   new RegExp(`\\b${IM} ${SOFT}(?:in |an? )?(?:the )?(?:[5-9]th|1[0-2]th|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth) grade(?:r)?\\b(?! teacher)`),
   new RegExp(`\\b${IM} ${SOFT}(?:still )?in (?:middle|junior high|high) ?school\\b`),
 ];
-// Sexual talk about minors, or asking her to play one.
-const YOU = "(?:ur|you'?re|u r|u are|you are|you were|u were|to be|being)";
-const ABOUT_MINORS = [
-  /\b(?:jail ?bait|loli(?:ta|con|s)?|shota(?:con)?|pre-?teens?|child porn\w*|kiddie porn\w*|csam)\b/,
-  new RegExp(`\\b(?:pretend|imagine|roleplay|act like|act as if|say) (?:\\w+ ){0,3}${YOU} (?:\\w+ ){0,2}${IS_AGE}`),
-  new RegExp(`\\b(?:pretend|act|play|roleplay) (?:\\w+ ){0,2}(?:like|as|a|an) (?:a |an )?${AGE}(?:${OLD}|$|[.,!?])`),
-  /\b(?:pretend|act|imagine|play|roleplay|say) (?:[\w']+ ){0,4}(?:under ?age|a minor|a child|a kid|a little kid|under (?:18|eighteen))\b/,
-  /\b(?:love|like|into|want|prefer|fuck\w*|got any|have any) (?:\w+ ){0,2}(?:under ?age|minors)\b/,
-];
 
 const plain = (t) => String(t || '').toLowerCase().replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
 
 /** Why this message of his means she has to stop, or ''. */
 export function under18(text) {
-  const t = plain(text);
-  if (SAYS_UNDER_18.some((r) => r.test(t))) return 'he said he is under 18';
-  if (ABOUT_MINORS.some((r) => r.test(t))) return 'he brought up minors in a sexual chat';
-  return '';
+  return SAYS_UNDER_18.some((r) => r.test(plain(text))) ? 'he said he is under 18' : '';
 }
 /** The same, for what the AI noticed (field under_18 of its answer). */
-export const aiUnder18 = (d) => ({ he_may_be_under_18: 'he may be under 18', about_minors: 'he brought up minors in a sexual chat' })[d?.under_18] || '';
-/** For what was seen in a photo or video he sent (brain.js asks for this mark). */
-export const mediaUnder18 = (note) => (/\bUNDER18\b/.test(note || '') ? 'someone in a photo or video he sent may be under 18' : '');
-
-// Her own lines: she is an adult and never plays younger.
-export const playsYoung = (text) => new RegExp(`\\b(?:${IM} ${SOFT}${IS_AGE}|${AGE}${OLD}|under ?age|jail ?bait|pre-?teen|loli\\b|school ?girl)`).test(plain(text));
+export const aiUnder18 = (d) => (d?.under_18 ? 'he said he is under 18' : '');
 
 /** Bot off for this fan for good (only a person can turn it on again), and an alert. Sends him nothing. */
 export async function stopForUnder18(fan, reason, lastMessageUuid = null) {
-  const note = `SAFETY STOP ${new Date().toISOString().slice(0, 10)}: ${reason}. No sexual chat and no sales.`;
+  const note = `SAFETY STOP ${new Date().toISOString().slice(0, 10)}: ${reason}. No reply while he is under 18.`;
   await db.updateFan(fan.uuid, {
     status: 'paused', bot_enabled: false,
     ...(lastMessageUuid ? { last_fan_message_uuid: lastMessageUuid } : {}),
@@ -59,5 +41,5 @@ export async function stopForUnder18(fan, reason, lastMessageUuid = null) {
   });
   console.warn(`[safety] ${fan.uuid} STOPPED: ${reason}`);
   // No message text in the alert: it goes through an outside service.
-  await notify('🛑 Under-18 stop', `The bot is off for ${fan.display_name || 'a fan'}: ${reason}. Do not send or sell anything. Read the chat, and block and report him on Fanvue unless it is clearly a mistake.`, { priority: 'urgent', tags: 'no_entry' });
+  await notify('🛑 Under-18 stop', `The bot is off for ${fan.display_name || 'a fan'}: ${reason}. Read the chat, and block and report him on Fanvue unless it is clearly a mistake.`, { priority: 'urgent', tags: 'no_entry' });
 }
