@@ -230,7 +230,8 @@ $('imgBtn').onclick = async () => {
 async function pollImage() {
   const j = await getJob(jobId); const t = j.imageTask;
   if (t.status === 'done') {
-    $('imgStatus').innerHTML = t.clean?.ok ? '<span class="ok">✓ image ready, metadata stripped</span>' : '<span class="warn">✓ image ready (metadata check found something)</span>';
+    $('imgStatus').innerHTML = (t.clean?.ok ? '<span class="ok">✓ image ready, metadata stripped</span>' : '<span class="warn">✓ image ready (metadata check found something)</span>')
+      + (t.drive?.link ? ` · <a href="${t.drive.link}" target="_blank" rel="noopener">Open in Google Drive</a>` : '');
     $('genImg').src = t.url; $('genImg').classList.remove('hidden');
     $('confirmBtn').classList.remove('hidden'); $('imgBtn').disabled = false; return;
   }
@@ -262,7 +263,8 @@ $('vidBtn').onclick = async () => {
 async function pollVideo() {
   const j = await getJob(jobId); const t = j.videoTask;
   if (t.status === 'done') {
-    $('vidStatus').innerHTML = t.clean?.ok ? '<span class="ok">✓ video ready, metadata stripped</span>' : '<span class="warn">✓ video ready (metadata check found something)</span>';
+    $('vidStatus').innerHTML = (t.clean?.ok ? '<span class="ok">✓ video ready, metadata stripped</span>' : '<span class="warn">✓ video ready (metadata check found something)</span>')
+      + (t.drive?.link ? ` · <a href="${t.drive.link}" target="_blank" rel="noopener">Open in Google Drive</a>` : '');
     $('genVid').src = t.url; $('genVid').classList.remove('hidden');
     $('vidDl').href = t.url; $('vidDl').classList.remove('hidden');
     $('vidBtn').disabled = false; return;

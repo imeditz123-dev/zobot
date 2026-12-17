@@ -21,6 +21,7 @@ import { config } from './config.js';
 import { core } from './recreate.js';
 import { run, FFMPEG } from './bin.js';
 import { cleanFile } from './clean.js';
+import { saveToDrive } from './drive.js';
 import { noteGemini } from './alerts.js';
 import { accountGuide, rememberPosts } from './insta.js';
 import { parseCues } from './twist.js';
@@ -227,6 +228,7 @@ async function renderVariant(job, req, it) {
   const c = await cleanFile(out, join(job.dir, `variant_${it.n}`));
   it.url = fileUrl(req, registerFile(c.path, job.id));
   it.clean = c.verify.ok;
+  it.drive = await saveToDrive(c.path, { name: `variant-${it.code || it.n}-${it.audience || it.style}`, kind: 'Reels', platform: it.style === 'tt' ? 'TikTok' : 'Instagram' });
   it.dur = f.outDur;
   it.status = 'done';
 }

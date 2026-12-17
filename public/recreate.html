@@ -2062,6 +2062,9 @@ function renderD() {
       ${x.status !== 'review' && x.status !== 'trim' && x.twist && TWIST.some(([k]) => x.twist[k]) ? `<details><summary>What was changed</summary>${TWIST.filter(([k]) => x.twist[k]).map(([k, l]) => `<div class="why"><b>${l}:</b> ${esc(x.twist[k])}</div>`).join('')}${refsHtml(x)}<div class="prompt">${esc(x.prompt)}</div></details>` : ''}
       ${x.video ? `<video class="result" src="${x.video}" playsinline controls loop preload="metadata"></video>` : ''}
       <div class="links">
+        ${x.igDrive?.link ? `<a href="${esc(x.igDrive.link)}" target="_blank" rel="noopener">📁 IG on Drive</a>` : ''}
+        ${x.ttDrive?.link ? `<a href="${esc(x.ttDrive.link)}" target="_blank" rel="noopener">📁 TikTok on Drive</a>` : ''}
+        ${x.drive?.link ? `<a href="${esc(x.drive.link)}" target="_blank" rel="noopener">📁 Main on Drive</a>` : ''}
         ${x.igZip ? `<a href="${saveLink(x.igZip)}">📁 Instagram folder</a>` : ''}
         ${x.ttZip ? `<a href="${saveLink(x.ttZip)}">📁 TikTok folder</a>` : ''}
         ${x.video ? `<a href="${saveLink(x.video)}">⬇ Main video</a>` : ''}
@@ -2211,6 +2214,7 @@ function renderV() {
     <textarea data-hook="${it.n}" style="min-height:44px">${esc(it.hook || '')}</textarea>
     <div class="vcap">${esc(vCaption(it)) || '<i>no caption</i>'}</div>
     <div class="links">
+      ${it.drive?.link ? `<a href="${esc(it.drive.link)}" target="_blank" rel="noopener">📁 Drive</a>` : ''}
       ${it.status === 'done' ? `<a href="${saveLink(it.url)}">⬇ Download</a>` : ''}
       <button data-copy="${esc(vCaption(it))}">📋 Copy caption</button>
       <button data-redo="${it.n}" ${it.status === 'rendering' || it.status === 'queued' ? 'disabled' : ''}>↻ Redo with my hook</button>
@@ -2241,7 +2245,7 @@ function variantsHtml(v) {
   const rows = [...(v.ig || []).map((x) => ['IG', x]), ...(v.tt || []).map((x) => ['TT', x])];
   if (!rows.length) return '';
   return `<div class="status ok">🧪 Test variants ready. Post these as trial reels, keep the main clean one too.</div><div class="varlinks">${rows.map(([p, x]) =>
-    `<div><b>${p} · ${esc(x.audience || '')}</b>${x.hook ? ` — ${esc(x.hook)}` : ''} ${x.url ? `<a href="${saveLink(x.url)}">⬇</a>` : ''}</div>`).join('')}</div>`;
+    `<div><b>${p} · ${esc(x.audience || '')}</b>${x.hook ? ` — ${esc(x.hook)}` : ''} ${x.drive?.link ? `<a href="${esc(x.drive.link)}" target="_blank" rel="noopener">📁</a>` : ''}${x.url ? ` <a href="${saveLink(x.url)}">⬇</a>` : ''}</div>`).join('')}</div>`;
 }
 function resultHtml(g, live) {
   const p = g.params || {}, isImg = p.kind === 'image';
@@ -2254,8 +2258,9 @@ function resultHtml(g, live) {
     ${isImg ? `<img class="result" src="${g.url}" alt="" loading="lazy">` : `<video class="result" src="${g.url}" playsinline controls loop preload="metadata"></video>`}
     <div class="links">
       <a href="${g.url}" target="_blank" rel="noopener">▶ Open</a>
+      ${g.drive?.link ? `<a href="${esc(g.drive.link)}" target="_blank" rel="noopener">📁 Google Drive</a>` : ''}
       ${live || /\/rf\//.test(g.url || '') ? `<a href="${saveLink(g.url)}">⬇ Download</a>` : ''}
-      <button data-copy="${g.url}">🔗 Copy</button>
+      <button data-copy="${g.drive?.link || g.url}">🔗 Copy</button>
       ${!isImg && /\/rf\//.test(g.url || '') ? `<button data-var="${g.url}">🧪 More variants</button>` : ''}
     </div>
     ${variantsHtml(g.variants)}
@@ -2272,7 +2277,7 @@ let liveSig = '', imgLiveSig = '';
 // Shows a job's running/finished generations in `el`, and files finished ones into the Results history.
 function renderGens(j, el, statusId, sig, setSig) {
   const gens = j?.gens || [];
-  const s = gens.map((g) => g.id + g.status + (g.variants?.status || '')).join('|');
+  const s = gens.map((g) => g.id + g.status + (g.variants?.status || '') + (g.drive?.id || '')).join('|');
   if (s !== sig) {                  // only re-render when something changed (keeps videos from reloading)
     setSig(s);
     el.innerHTML = gens.map((g) => {
@@ -2291,7 +2296,7 @@ function renderGens(j, el, statusId, sig, setSig) {
     if (g.status === 'done' && !savedGenIds.has(g.id)) {
       savedGenIds.add(g.id); store.set('recreate_seen', JSON.stringify([...savedGenIds].slice(-200)));
       const h = JSON.parse(store.get('recreate_history','[]') || '[]');
-      h.unshift({ url:g.url, at:Date.now(), params:g.params, clean:g.clean, variants:g.variants, prompt: pendingPrompts[g.id] || '' });
+      h.unshift({ url:g.url, at:Date.now(), params:g.params, clean:g.clean, drive:g.drive, variants:g.variants, prompt: pendingPrompts[g.id] || '' });
       store.set('recreate_history', JSON.stringify(h.slice(0, 40)));
       setStatus(statusId,'✅ Done! Save it below.','ok');
       renderHistory();

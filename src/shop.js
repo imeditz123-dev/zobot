@@ -26,6 +26,7 @@ import { core } from './recreate.js';
 import { wavespeedRun } from './reels.js';
 import { run, FFMPEG } from './bin.js';
 import { cleanFile } from './clean.js';
+import { saveToDrive } from './drive.js';
 import { noteGemini } from './alerts.js';
 
 const { jobs, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe, getEncoderArgs } = core;
@@ -213,7 +214,7 @@ function stillPrompt(S, sc, opts, nRefs) {
   else outfit = `She wears ${S.outfit || 'a trendy, flattering casual outfit that fits the setting'}.`;
   const prod = S.product?.wearable ? '' : ` She holds and uses ${name} exactly as in Image 1, and the product stays identical: shape, color, material, label and logo.`;
   return `Recreate Image 1 as a new photo with the same framing, camera angle, pose, body position, facial expression, setting and lighting. `
-    + `Replace the woman in Image 1 with the woman from ${refs}: her exact face and her exact hair (color, length, style). `
+    + `Completely replace the woman in Image 1 with the woman from ${refs}: her exact face, exact hair (color, length, style) and exact skin tone, fully overriding the original woman's face, hair and skin tone with no blend. `
     + `${outfit}${prod}${clean} Photorealistic, natural skin texture, real phone photo look.`;
 }
 
@@ -236,7 +237,8 @@ async function makeStill(job, req, sc, opts) {
     await pipeline(Readable.fromWeb(up.body), createWriteStream(p));
     logLine(job, `shop: scene ${sc.n} still ready, removing metadata…`);
     const c = await cleanFile(p, join(job.dir, `shop_still_${sc.n}_${randomBytes(3).toString('hex')}_clean`));
-    sc.still = { ...sc.still, status: 'done', path: c.path, url: fileUrl(req, registerFile(c.path, job.id)), clean: c.verify };
+    sc.still = { ...sc.still, status: 'done', path: c.path, url: fileUrl(req, registerFile(c.path, job.id)), clean: c.verify,
+      drive: await saveToDrive(c.path, { name: `shop-still-${sc.n}`, kind: 'Images' }) };
     sc.clip = null;                                   // a new still makes the old clip stale
   } catch (e) {
     sc.still = { ...sc.still, status: 'error', error: e.message.slice(0, 300) };
@@ -246,7 +248,7 @@ async function makeStill(job, req, sc, opts) {
 // ---------------------------------------------------------------- 4. clips + stitch
 function videoPrompt(S, sc, opts) {
   const name = theName(S);
-  return `${sc.motion} ${sc.person ? 'She keeps the exact same face and hair throughout. ' : ''}`
+  return `${sc.motion} ${sc.person ? 'She keeps the exact same face, hair and skin tone throughout. ' : ''}`
     + `${name[0].toUpperCase() + name.slice(1)} stays exactly the same.`
     + `${opts.removeText ? ' Clean footage with no on-screen text, captions or stickers.' : ''} Realistic, natural, filmed on a phone.`;
 }
@@ -273,7 +275,8 @@ async function makeClip(job, req, sc, opts) {
     await pipeline(Readable.fromWeb(up.body), createWriteStream(p));
     logLine(job, `shop: scene ${sc.n} clip ready, removing metadata…`);
     const c = await cleanFile(p, join(job.dir, `shop_clip_${sc.n}_${randomBytes(3).toString('hex')}_clean`));
-    sc.clip = { ...sc.clip, status: 'done', path: c.path, url: fileUrl(req, registerFile(c.path, job.id)), clean: c.verify };
+    sc.clip = { ...sc.clip, status: 'done', path: c.path, url: fileUrl(req, registerFile(c.path, job.id)), clean: c.verify,
+      drive: await saveToDrive(c.path, { name: `shop-clip-${sc.n}`, kind: 'Reels' }) };
   } catch (e) {
     sc.clip = { ...sc.clip, status: 'error', error: e.message.slice(0, 300) };
   }
@@ -306,6 +309,7 @@ async function stitch(job, req, opts) {
   const gen = { id: randomBytes(6).toString('hex'), status: 'done', startedAt: Date.now(), url: fileUrl(req, registerFile(c.path, job.id)),
     clean: { ok: c.verify.ok, removed: c.removed, problems: c.verify.problems },
     params: { kind: 'video', model: `TikTok Shop · ${parts[0].clip.model}`, duration: r2(parts.reduce((a, s) => a + s.len, 0)), cost, recovered: false } };
+  gen.drive = await saveToDrive(c.path, { name: 'shop-final', kind: 'Reels' });
   job.gens.unshift(gen);
   S.final = gen;
   logLine(job, `shop: final video ready (${gen.params.duration}s, about $${cost})`);
@@ -348,7 +352,7 @@ async function runSteps(job, req, opts, steps) {
 
 function publicState(job) {
   const S = job.shop || {};
-  const strip = (x) => x && { status: x.status, url: x.url, error: x.error, cost: x.cost, model: x.model, dur: x.dur };
+  const strip = (x) => x && { status: x.status, url: x.url, error: x.error, cost: x.cost, model: x.model, dur: x.dur, drive: x.drive };
   return {
     id: job.id, status: job.status, error: job.error, log: job.log.slice(-12),
     src: job.src && { w: job.src.w, h: job.src.h, dur: job.src.dur },
@@ -357,7 +361,7 @@ function publicState(job) {
       product: S.product || null, outfit: S.outfit || '',
       scenes: (S.scenes || []).map((s) => ({ n: s.n, start: s.start, end: s.end, len: s.len, person: s.person, text: s.text, shot: s.shot, action: s.action, motion: s.motion,
         include: s.include, frameUrl: s.frameUrl, still: strip(s.still), clip: strip(s.clip) })),
-      final: S.final ? { id: S.final.id, url: S.final.url, clean: S.final.clean, params: S.final.params, startedAt: S.final.startedAt } : null,
+      final: S.final ? { id: S.final.id, url: S.final.url, clean: S.final.clean, drive: S.final.drive, params: S.final.params, startedAt: S.final.startedAt } : null,
     },
   };
 }

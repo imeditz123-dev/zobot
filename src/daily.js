@@ -16,6 +16,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { db } from './db.js';
 import { core } from './recreate.js';
+import { saveToDrive } from './drive.js';
 import { wavespeedRun, wavespeedCheck, wavespeedBalance } from './reels.js';
 import { run, FFMPEG } from './bin.js';
 import { notify } from './alerts.js';
@@ -210,7 +211,7 @@ export function dailyPrompt({ idx = {}, upperIsDaily, lowerIsDaily, twist = {}, 
   const refTop = bare(garments?.top) || (garments ? '' : bare(twist.top));
   const refBottoms = bare(garments?.bottoms) || (garments ? '' : bare(twist.lower));
   const im = (n, fallback) => n ? `Image ${n}` : fallback;
-  s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in ${im(idx.face, 'the reference face photo')}. She has the exact face and hair from ${im(idx.face, 'that photo')}.`);
+  s.push(`Completely replace ${twist.her || 'the woman'} in Video 1 with the woman in ${im(idx.face, 'the reference face photo')}. She has the exact face, hair and skin tone from ${im(idx.face, 'that photo')}, fully overriding the original woman's face, hair and skin tone even where they look different. No blend.`);
   if (photo('top')) s.push(`She wears the exact top from Image ${photo('top')}. Use ${im(idx.top, 'the top reference')} only for her chest size and skin tone.`);
   else if (useRefs) s.push(`She wears ${refTop ? `the exact ${refTop} from` : 'the exact top from'} ${im(idx.top, 'the top reference photo')}, with the same fit and cleavage. Give her the exact breast size of the woman in ${im(idx.top, 'the top reference photo')}.`);
   else s.push(`She wears the exact top from Video 1.${idx.top ? ` Give her the exact breast size of the woman in Image ${idx.top}.` : ''}`);
@@ -243,7 +244,7 @@ function dropState(d) {
     refs: (d.usedRefs || inp?.refs || []).map((r) => ({ id: r.n ? r.id : '', photo: r.photo || (r.n ? r.id : ''), role: r.role || '', name: r.name, use: r.use, thumb: r.thumb })), prompt: d.prompt || inp?.prompt || '',
     estimate: d.clip ? wanCost(d.resolution, d.clip.dur, d.duration) : null, resolution: d.resolution, removeText: Boolean(d.removeText),
     useRefs: d.useRefs !== false, garments: d.garments || null, notice: d.notice || '', cut: d.cut || null,
-    src: d.job?.src ? { url: `/rf/${d.job.src.token}`, w: d.job.src.w, h: d.job.src.h, dur: d.job.src.dur } : null, clip: d.clip ? { url: `/rf/${d.clip.token}`, dur: d.clip.dur } : null, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
+    src: d.job?.src ? { url: `/rf/${d.job.src.token}`, w: d.job.src.w, h: d.job.src.h, dur: d.job.src.dur } : null, clip: d.clip ? { url: `/rf/${d.clip.token}`, dur: d.clip.dur } : null, outfit: d.outfit, cost: d.cost, video: d.video, drive: d.drive, igZip: d.igZip, ttZip: d.ttZip, igDrive: d.igDrive, ttDrive: d.ttDrive,
     items: (d.job?.variants?.items || []).map(({ look, ...it }) => it) };
 }
 
@@ -361,7 +362,7 @@ async function renderDrop(d, req) {
       params: { resolution: d.resolution, aspect_ratio: '9:16', duration, cost: d.cost, outfit: d.outfit, daily: true } };
     job.gens.unshift(gen);
     await finishGen(job, gen, req, rawUrl);
-    d.video = gen.url;
+    d.video = gen.url; d.drive = gen.drive || null;
     const tok = (gen.url.match(/\/rf\/([a-f0-9]+\.\w+)/) || [])[1];
     const base = tok && files.get(tok)?.path;
     if (!base) throw new Error('the video finished but could not be saved on the server');
@@ -384,10 +385,12 @@ async function renderDrop(d, req) {
       entries.push({ name: `${label}/captions.txt`, data: Buffer.from(txt, 'utf8') });
       const zp = join(job.dir, `${label}-${S.date}-${d.id.slice(0, 4)}.zip`);
       await writeZip(zp, entries);
-      return fileUrl(req, registerFile(zp, job.id));
+      const link = fileUrl(req, registerFile(zp, job.id));
+      const drive = await saveToDrive(zp, { name: `${label}-${S.date}`, kind: 'Reels', platform: label });
+      return { link, drive };
     };
-    d.igZip = await pack('ig', 'Instagram');
-    d.ttZip = await pack('tt', 'TikTok');
+    const ig = await pack('ig', 'Instagram'); d.igZip = ig.link; d.igDrive = ig.drive;
+    const tt = await pack('tt', 'TikTok'); d.ttZip = tt.link; d.ttDrive = tt.drive;
     d.status = 'done'; step('done');
     notify('✅ Drop ready', `${d.summary || 'Your video'}: Instagram + TikTok folders are ready.`, { priority: 'default', tags: 'white_check_mark', click: publicLink() });
   } catch (e) {

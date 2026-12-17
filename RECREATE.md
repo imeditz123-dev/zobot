@@ -33,6 +33,12 @@ The app opens on a landing screen: **Recreate a video** or **Recreate an image**
    GPT Image 2 edit ($0.02 to $0.73 by quality and size, plus $0.012 per extra input image),
    or Wan 2.7 Image Edit ($0.03, keeps the photo's shape).
 
+## Google Drive (automatic save)
+When `GOOGLE_DRIVE_ENABLED` is on, every finished video and image is uploaded to a dated folder
+(`Fanvue/Reels/YYYY-MM-DD` or `Fanvue/Images/YYYY-MM-DD`, with Instagram/TikTok subfolders for copies)
+and a Drive link is shown. Local temp files remain server-side for preview and expire normally.
+Use a Google OAuth refresh token or a service account shared into the folder.
+
 ## Metadata removal (automatic, free)
 Every finished video and image is downloaded once by the app, stripped of all metadata, verified,
 and only then shown (`src/clean.js`, runs on Railway with ffmpeg, no API calls, no rate limits):

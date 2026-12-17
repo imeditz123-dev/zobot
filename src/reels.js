@@ -20,6 +20,7 @@ import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { cleanFile } from './clean.js';
+import { saveToDrive } from './drive.js';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { config } from './config.js';
@@ -83,7 +84,9 @@ async function cleanResult(job, req, url, name) {
   logLine(job, c.verify.ok ? `metadata removed and verified clean (${c.removed.join(', ') || 'nothing was there'})`
     : `metadata check found: ${c.verify.problems.join(', ')}`);
   const token = registerFile(c.path);
-  return { url: `${publicBase(req)}/r/${token}`, clean: c.verify };
+  const image = name.includes('image');
+  const drive = await saveToDrive(c.path, { name: `reels-${name}`, kind: image ? 'Images' : 'Reels' });
+  return { url: `${publicBase(req)}/r/${token}`, clean: c.verify, drive };
 }
 
 // ---- public file serving (so WaveSpeed can fetch our local frames/reel/reference) ----
@@ -378,7 +381,7 @@ export function mountReels(app) {
       // nano-banana-pro/edit: `images` = reference material, `prompt` drives the edit.
       // Order matters to the model; frame first (subject/pose), reference second (look).
       const input = {
-        prompt,
+        prompt: `Full identity replacement: match the face, hair and skin tone exactly from the model reference and fully override the original person's face, hair and skin tone, never a blend. ${prompt}`,
         images: [frameUrl, refUrl].filter(Boolean),
         aspect_ratio: aspect,
       };
@@ -386,7 +389,7 @@ export function mountReels(app) {
       const url = await wavespeedRun(IMAGE_MODEL, input, { timeoutMs: 180000 });
       logLine(job, 'image ready, removing metadata…');
       const out = await cleanResult(job, req, url, 'result_image');
-      job.imageTask = { status: 'done', url: out.url, clean: out.clean, error: null };
+      job.imageTask = { status: 'done', url: out.url, clean: out.clean, drive: out.drive, error: null };
       logLine(job, 'image ready');
     } catch (e) {
       job.imageTask = { status: 'error', url: null, error: e.message };
@@ -419,7 +422,7 @@ export function mountReels(app) {
       const url = await wavespeedRun(VIDEO_MODEL, input, { timeoutMs: 480000 });
       logLine(job, 'video ready, removing metadata…');
       const out = await cleanResult(job, req, url, 'result_video');
-      job.videoTask = { status: 'done', url: out.url, clean: out.clean, error: null };
+      job.videoTask = { status: 'done', url: out.url, clean: out.clean, drive: out.drive, error: null };
       logLine(job, 'video ready');
     } catch (e) {
       job.videoTask = { status: 'error', url: null, error: e.message };

@@ -28,6 +28,7 @@ import { db } from './db.js';
 import { wavespeedRun, wavespeedCheck } from './reels.js';
 import { run, FFMPEG, getYtDlp, ytFfmpegArgs } from './bin.js';
 import { cleanFile } from './clean.js';
+import { saveToDrive, driveStatus } from './drive.js';
 import { noteGemini } from './alerts.js';
 
 // ---- knobs ----
@@ -518,6 +519,9 @@ and take nothing else from it. Images marked "breast size", "butt size", "upper 
 supply ONLY that part; take nothing else from them.
 Always keep: same movements, gestures, timing and facial expressions as the woman in Video 1; same
 camera angle and camera movement as Video 1; realistic, natural skin, real phone video look.
+IDENTITY LOCK: the reference face image is the complete identity. The finished person must match its face, hair and skin tone exactly.
+Fully override the original person's face, hair colour and skin tone, even when the original looks very different (ethnicity, tone, bone structure).
+Treat it as a full replacement, never a blend. Keep the reference face and hair the strongest visual anchor.
 Rules: never mention resolution, aspect ratio, fps or duration. Never use negative phrasing
 ("no", "without", "avoid", "don't"); say what you want instead. Output ONLY the prompt text.`;
 
@@ -543,6 +547,8 @@ and take nothing else from it. Images marked "breast size", "butt size", "upper 
 supply ONLY that part; take nothing else from them.
 Always keep: the exact pose, expression, framing and camera angle of Image 1; realistic, natural skin
 texture, real phone photo look.
+IDENTITY LOCK: the model reference face image is the complete identity. Match its face, hair and skin tone exactly and fully
+override the original person's face, hair and skin tone, never a blend, even when the original looks very different.
 Rules: never mention resolution or aspect ratio. Never use negative phrasing ("no", "without", "avoid",
 "don't"); say what you want instead. Output ONLY the prompt text.`;
 
@@ -652,6 +658,9 @@ async function finishGen(job, gen, req, rawUrl) {
     gen.clean = { ok: c.verify.ok, removed: c.removed, problems: c.verify.problems };
     logLine(job, c.verify.ok ? `metadata removed and verified clean (${c.removed.join(', ') || 'nothing was there'})`
       : `metadata check found: ${c.verify.problems.join(', ')}`);
+    const image = /^\.(jpe?g|png|webp)$/i.test(extname(c.path));
+    gen.drive = await saveToDrive(c.path, { name: `recreate-${job.id.slice(0, 8)}`, kind: image ? 'Images' : 'Reels' });
+    if (gen.drive) logLine(job, `saved to Google Drive (${gen.drive.link})`);
   } catch (e) {
     rm(raw, { force: true }).catch(() => {});
     gen.url = rawUrl;                                  // still give the result, flagged as NOT cleaned
@@ -797,10 +806,10 @@ export function mountRecreate(app) {
       scene: job.scene && { url: fileUrl(req, job.scene.token), w: job.scene.w, h: job.scene.h },
       src: job.src && { url: fileUrl(req, job.src.token), w: job.src.w, h: job.src.h, dur: job.src.dur },
       edit: job.edit && { url: fileUrl(req, job.edit.token), w: job.edit.w, h: job.edit.h, dur: job.edit.dur, start: job.edit.start, end: job.edit.end },
-      gens: job.gens.map((g) => ({ id: g.id, status: g.status, url: g.url, error: g.error, params: g.params, startedAt: g.startedAt, clean: g.clean,
+      gens: job.gens.map((g) => ({ id: g.id, status: g.status, url: g.url, error: g.error, params: g.params, startedAt: g.startedAt, clean: g.clean, drive: g.drive,
         variants: g.variants && { status: g.variants.status, error: g.variants.error,
-          ig: (g.variants.ig || []).filter((i) => i.status === 'done').map((i) => ({ url: i.url, audience: i.audience, hook: i.hook, caption: i.caption, hashtags: i.hashtags })),
-          tt: (g.variants.tt || []).filter((i) => i.status === 'done').map((i) => ({ url: i.url, audience: i.audience, hook: i.hook, caption: i.caption, hashtags: i.hashtags })) } })),
+          ig: (g.variants.ig || []).filter((i) => i.status === 'done').map((i) => ({ url: i.url, drive: i.drive, audience: i.audience, hook: i.hook, caption: i.caption, hashtags: i.hashtags })),
+          tt: (g.variants.tt || []).filter((i) => i.status === 'done').map((i) => ({ url: i.url, drive: i.drive, audience: i.audience, hook: i.hook, caption: i.caption, hashtags: i.hashtags })) } })),
     });
   });
 
@@ -1025,7 +1034,7 @@ export function mountRecreate(app) {
     prices: PRICE_PER_SEC, aspects: WAN_ASPECTS, templates: Object.keys(TEMPLATES),
     imageModels: Object.fromEntries(Object.entries(IMAGE_MODELS).map(([k, m]) => [k, { label: m.label, max: m.max, aspect: m.aspect, res: m.res, quality: Boolean(m.quality) }])),
     imageAspects: IMG_ASPECTS, gptPrice: GPT_PRICE,
-    wavespeed: Boolean(process.env.WAVESPEED_API_KEY), gemini: Boolean(config.gemini.apiKey),
+    wavespeed: Boolean(process.env.WAVESPEED_API_KEY), gemini: Boolean(config.gemini.apiKey), drive: driveStatus(),
     fallbackDownloader: Boolean(process.env.COBALT_API_URL),
     igCookies: Boolean(process.env.YT_DLP_COOKIES_TXT || process.env.YT_DLP_COOKIES),
   }));
