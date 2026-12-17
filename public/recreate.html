@@ -121,7 +121,7 @@
   .tag { font-size:11px; font-weight:800; padding:2px 8px; border-radius:99px; background:var(--acc); color:#07101f; margin-left:4px; }
   .vitem label { margin-top:8px; } .vitem textarea { min-height:0; font-size:16px; }
   .refs { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:8px; } .refs img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:#1a202c; display:block; }
-  .refs div { font-size:12px; line-height:1.35; } .prompt { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; background:#151a24; border-radius:8px; padding:10px; margin-top:6px; }
+  .refs div { font-size:12px; line-height:1.35; } .refs select { font-size:12px; padding:5px 6px; margin:3px 0; width:100%; } .prompt { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; background:#151a24; border-radius:8px; padding:10px; margin-top:6px; }
   .varlinks { font-size:12px; line-height:1.5; background:#0e121a; border:1px solid var(--line); border-radius:8px; padding:8px; margin-top:4px; } .varlinks a { margin-left:4px; }
   .vitem h4 { margin:18px 0 2px; font-size:15px; }
   .vitem { background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; }
@@ -1711,7 +1711,14 @@ const dEdit = {};   // what was typed per video, so a refresh never loses it
 const twistVal = (x, k) => dEdit[x.id]?.[k] ?? (k === 'texts' ? (x.texts || []).join('\n\n') : x.twist?.[k]) ?? '';
 const dBody = (x) => ({ id: x.id, twist: Object.fromEntries(TWIST.map(([k]) => [k, twistVal(x, k)])), texts: twistVal(x, 'texts') });
 const dBusy = {};   // videos the AI is changing right now
-const refsHtml = (x) => `<div class="refs">${(x.refs || []).map((r, i) => `<div><img src="${esc(r.thumb)}" alt="${esc(r.name)}" loading="lazy"><b>Image ${i + 1}</b>${r.id && x.status === 'review' ? ` <button class="ghost" data-photo-x="${r.id}" data-id="${x.id}" aria-label="Remove this photo">✕</button>` : ''}<br>${esc(r.use)}<br><span class="status">${esc(r.name)}</span></div>`).join('')}</div>`;
+const ROLE_OPTS = [['face', 'Her face + hair'], ['top', 'Top + chest / breast size'], ['lower', 'Body shape (waist, hips, ass)'],
+  ['full', 'Full body'], ['guy', 'Male model + bulge'], ['other', 'Other (custom)'], ['bottoms', 'Her bottoms'], ['shoes', 'Her shoes']];
+const refsHtml = (x) => `<div class="refs">${(x.refs || []).map((r, i) => {
+  const edit = x.status === 'review';
+  return `<div><img src="${esc(r.thumb)}" alt="${esc(r.name)}" loading="lazy"><b>Image ${i + 1}</b>${edit ? ` <button class="ghost" data-photo-x="${esc(r.photo)}" data-id="${x.id}" aria-label="Remove this photo">✕</button>` : ''}<br>
+    ${edit ? `<select data-refrole="${esc(r.photo)}" data-id="${x.id}">${ROLE_OPTS.map(([k, l]) => `<option value="${k}"${k === r.role ? ' selected' : ''}>${l}</option>`).join('')}</select>` : esc(r.use)}
+    <br><span class="status">${esc(r.name)}</span></div>`;
+}).join('')}</div>`;
 const money2 = (n) => '$' + Number(n).toFixed(2);
 // What this clip costs next to what is left on WaveSpeed.
 const creditNote = (cost) => D.balance == null ? '' : D.balance < cost ? ` <span class="err">You have ${money2(D.balance)}, that is not enough.</span>` : ` You have ${money2(D.balance)}.`;
@@ -1812,7 +1819,7 @@ $('tGo').onclick = async () => {
 };
 
 // ---- extra photos ----
-const P_ROLES = [['top', 'Her top'], ['bottoms', 'Her bottoms'], ['shoes', 'Her shoes'], ['face', "Another person's face"], ['other', 'Other person\'s outfit'], ['more', 'Something else']];
+const P_ROLES = [['face', 'Her face + hair'], ['top', 'Top + chest / breast size'], ['lower', 'Body shape (waist, hips, ass)'], ['full', 'Full body'], ['guy', 'Male model + bulge'], ['bottoms', 'Her bottoms'], ['shoes', 'Her shoes'], ['other', 'Other (custom)']];
 let P = null;                       // { id: the video, role, file | data }
 function pOpen(x) {
   P = { id: x.id, hasGuy: x.hasGuy, role: 'top', file: '', data: '' };
@@ -1822,9 +1829,9 @@ function pOpen(x) {
 }
 function pClose() { P = null; $('pSheet').classList.add('hidden'); }
 function pDraw() {
-  $('pRoles').innerHTML = P_ROLES.filter(([k]) => !['other', 'face'].includes(k) || P.hasGuy).map(([k, l]) => `<button class="chip${k === P.role ? ' on' : ''}" data-k="${k}">${l}</button>`).join('');
+  $('pRoles').innerHTML = P_ROLES.filter(([k]) => k !== 'guy' || P.hasGuy).map(([k, l]) => `<button class="chip${k === P.role ? ' on' : ''}" data-k="${k}">${l}</button>`).join('');
   $('pRoles').querySelectorAll('.chip').forEach((b) => b.onclick = () => { P.role = b.dataset.k; pDraw(); });
-  $('pNoteHint').textContent = P.role === 'more' ? '(needed: who or what it is for)' : P.role === 'face' ? '(who it is for, e.g. the guy on the right)' : '(optional)';
+  $('pNoteHint').textContent = P.role === 'other' ? '(needed: what it is for)' : '(optional)';
   $('pGrid').innerHTML = (P.data ? `<div class="tile sel"><img src="${P.data}" alt="your upload"><div class="role">your upload</div></div>` : '')
     + library.map((i) => `<div class="tile${P.file === i.file ? ' sel' : ''}" data-f="${esc(i.file)}"><img src="${esc(i.thumb)}" alt="${esc(i.name)}" loading="lazy"><div class="role">${esc(i.name)}</div></div>`).join('');
   $('pGrid').querySelectorAll('[data-f]').forEach((t) => t.onclick = () => { P.file = t.dataset.f; P.data = ''; pDraw(); });
@@ -1849,11 +1856,11 @@ function dTake(x) { const i = D.drops.findIndex((d) => d.id === x.id); if (i >= 
 function planHtml(x) {
   const v = (k) => twistVal(x, k);
   const refs = x.refs || [];
-  const refIdx = (re) => refs.findIndex((r) => re.test(r.use || '')) + 1;
-  const faceImg = refIdx(/her face/i);
-  const topImg = refIdx(/^her top:/i) || refIdx(/^her top/i);
-  const lowerImg = refIdx(/^her bottoms:/i) || refIdx(/^her (lower body|bottoms)/i);
-  const maleImg = refIdx(/face, hair and the bulge/i);
+  const refIdx = (role) => refs.findIndex((r) => r.role === role) + 1;
+  const faceImg = refIdx('face');
+  const topImg = refIdx('top');
+  const lowerImg = refIdx('lower');
+  const maleImg = refIdx('guy');
   const img = (n, fallback = 'my saved photos') => n ? `Image ${n}` : fallback;
   const scene = [x.summary, x.moment && `What happens: ${x.moment}`].filter(Boolean).join(' ') || 'The scene from the clip.';
   const who = x.hasGuy ? (v('other') ? `Girl + guy (${v('other')})` : 'Girl + guy') : 'Girl only';
@@ -1906,6 +1913,13 @@ function wireTwists() {
   on('photo', (b, x) => pOpen(x));
   on('up', (b, x) => { dUpFor = { pickId: x.pickId, dropId: x.id }; $('dFile').click(); });
   on('photo-x', async (b, x) => { try { dTake(await dApi('/photo/remove', { id: x.id, photo: b.dataset.photoX })); } catch (e) { alert(e.message); } });
+  $('dDrops').querySelectorAll('[data-refrole]').forEach((s) => s.onchange = async () => {
+    const x = D.drops.find((d) => d.id === s.dataset.id);
+    const note = s.value === 'other' ? (prompt('What is this photo for?') || '').trim() : '';
+    if (s.value === 'other' && !note) return renderD();
+    try { dTake(await dApi('/photo/update', { id: x.id, photo: s.dataset.refrole, role: s.value, note })); }
+    catch (e) { alert(e.message); }
+  });
   on('q', async (b, x) => { try { dTake(await dApi('/edit', { ...dBody(x), resolution: b.dataset.q })); } catch (e) { alert(e.message); } });
   $('dDrops').querySelectorAll('[data-use-refs]').forEach((cb) => cb.onchange = async () => {
     const x = D.drops.find((d) => d.id === cb.dataset.useRefs);

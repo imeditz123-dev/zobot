@@ -32,7 +32,14 @@ const PUSH_AT = process.env.DAILY_PUSH_AT || '12:00';
 const MIN_TEXTS = 5;          // different on-screen texts per video, to split test (plus one copy without text)
 const RESOLUTION = '720p';   // every daily render is 720p
 // Extra photos she adds to a video: what they can be for, and how many (Wan gets our 4 plus these).
-const PHOTO_ROLES = { top: 'her top', bottoms: 'her bottoms', shoes: 'her shoes', face: "another person's face and hair", other: "the other person's outfit", more: 'something else' }, MAX_EXTRAS = 5;
+const PHOTO_ROLES = {
+  face: 'her face and hair', top: 'top and chest, breast size', lower: 'body shape, waist hips ass',
+  full: 'her full body', guy: 'the male model and bulge', topExtra: 'her top', bottoms: 'her bottoms', shoes: 'her shoes', other: 'something else',
+}, MAX_EXTRAS = 8;
+const ROLE_LABEL = {
+  face: 'Her face + hair', top: 'Top + chest / breast size', lower: 'Body shape (waist, hips, ass)',
+  full: 'Full body', guy: 'Male model + bulge', other: 'Other (custom)', topExtra: 'Top', bottoms: 'Bottoms', shoes: 'Shoes',
+};
 const MAX_PICKS = 10, MAX_MAKES = 3, DAILY_PICKS = 3;
 const FIND_AT = addMinutes(PUSH_AT, -30);
 const LOCAL_FILE = process.env.DAILY_STATE_FILE || '';      // tests only: keep state on disk
@@ -149,8 +156,9 @@ async function pinned() {
   // Rotate the top from the reference photos: prefer today's fresh outfits, least used first,
   // and never the one used for the last plan when there is another choice.
   const pick = (arr, used = S.usedOutfits) => arr.slice().sort((a, b) => used.indexOf(a.file) - used.indexOf(b.file))[0] || null;
-  const dailyUpper = lib.filter((i) => S.outfits.includes(i.file) && i.tags.includes('upper'));
-  const anyUpper = lib.filter((i) => i.tags.includes('upper'));
+  const isTop = (i) => i.tags.includes('upper') && (i.tags.includes('bust') || i.tags.includes('outfit'));
+  const dailyUpper = lib.filter((i) => S.outfits.includes(i.file) && isTop(i));
+  const anyUpper = lib.filter(isTop);
   const topPool = (dailyUpper.length ? dailyUpper : anyUpper).slice()
     .sort((a, b) => S.usedTops.indexOf(a.file) - S.usedTops.indexOf(b.file));
   const lastTop = S.usedTops.at(-1);
@@ -165,7 +173,8 @@ async function lockRefs(d) {
   const upper = P.outfitUpper || P.upper;
   if (!upper) throw new Error(`top photo "${PINS.upper}" is not in your library`);
   d.refs = { face: P.face, upper, lower: P.outfitLower || P.lower, guy: P.guy,
-    upperIsDaily: S.outfits.includes(upper.file), lowerIsDaily: Boolean(P.outfitLower) };
+    upperIsDaily: S.outfits.includes(upper.file), lowerIsDaily: Boolean(P.outfitLower),
+    roles: { face: 'face', upper: 'top', lower: 'lower', guy: 'guy' }, hidden: [] };
   d.outfit = upper.name;
   S.usedTops = [...S.usedTops.filter((f) => f !== upper.file), upper.file].slice(-300);
   if (P.outfitUpper) S.usedOutfits = [...S.usedOutfits.filter((f) => f !== upper.file), upper.file].slice(-300);
@@ -175,36 +184,45 @@ const isWoman = (t) => /\b(wom[ae]n|girls?|girlfriend|lady|ladies|female)\b/i.te
 const MALE_DEFAULT = 'her saved male model';
 /** The photos that go to Wan, in order (Image 1, 2, ...), and the exact prompt, for the plan as it is now. */
 function renderInput(d) {
-  const R = d.refs, guyRef = d.hasGuy && !isWoman(d.twist.guy) && R.guy ? R.guy : null;
-  const refs = [[R.face, 'Her face and hair'], [R.upper, R.upperIsDaily ? "Her top (today's outfit) and chest" : 'Her top and chest'],
-    [R.lower, R.lowerIsDaily && !d.twist.lower ? "Her bottoms (today's outfit) and shape" : 'Her lower body shape only'], [guyRef, "His face, hair and the bulge in his sweatpants"]].filter(([r]) => r).map(([r, use]) => ({ ...r, use }));
-  const extras = (d.extras || []).map((e, i) => ({ ...e, n: refs.length + i + 1 }));
-  refs.push(...extras.map((e) => ({ ...e, use: [e.role !== 'more' && PHOTO_ROLES[e.role], e.note].filter(Boolean).join(': ') })));
-  return { refs, prompt: dailyPrompt({ extras, upperIsDaily: R.upperIsDaily, lowerIsDaily: R.lowerIsDaily, twist: d.twist, garments: d.garments,
-    useRefs: d.useRefs !== false, hasLower: Boolean(R.lower), hasGuy: Boolean(d.hasGuy), hasGuyRef: Boolean(guyRef), removeText: d.removeText }) };
+  const R = d.refs, hidden = new Set(R.hidden || []), roles = R.roles || {};
+  const guyRef = d.hasGuy && !isWoman(d.twist.guy) && R.guy && !hidden.has('guy') ? R.guy : null;
+  const use = (role, note) => [ROLE_LABEL[role] || PHOTO_ROLES[role] || role, note].filter(Boolean).join(': ');
+  const base = [
+    ['face', roles.face || 'face', R.face],
+    ['upper', roles.upper || 'top', R.upper],
+    ['lower', roles.lower || 'lower', R.lower],
+    ['guy', roles.guy || 'guy', guyRef],
+  ].filter(([k, , img]) => img && !hidden.has(k)).map(([k, role, img]) => ({ ...img, photo: k, role, use: use(role, img === R.upper && R.upperIsDaily ? "today's outfit" : '') }));
+  const extras = (d.extras || []).map((e, i) => ({ ...e, n: base.length + i + 1, photo: e.id, role: e.role, use: use(e.role, e.note) }));
+  const refs = [...base, ...extras];
+  const at = (role) => refs.findIndex((r) => r.role === role) + 1;
+  const idx = { face: at('face'), top: at('top'), lower: at('lower'), guy: at('guy') };
+  return { refs, idx, prompt: dailyPrompt({ extras, idx, upperIsDaily: R.upperIsDaily, lowerIsDaily: R.lowerIsDaily, twist: d.twist, garments: d.garments,
+    useRefs: d.useRefs !== false, hasLower: Boolean(idx.lower), hasGuy: Boolean(d.hasGuy), hasGuyRef: Boolean(idx.guy), removeText: d.removeText }) };
 }
 
 // ---------------------------------------------------------------- the Wan prompt
 // Same sentence as CLEAN_LINE in public/recreate.html.
 const REMOVE_TEXT = 'Erase all on-screen text, captions, stickers, emojis and watermarks from Video 1 and fill in the real scene behind them, so the video shows only clean camera footage from start to finish. Add no new text, captions or emojis.';
-export function dailyPrompt({ upperIsDaily, lowerIsDaily, twist = {}, garments = null, useRefs = true, hasLower, hasGuy, hasGuyRef, removeText, extras = [] }) {
+export function dailyPrompt({ idx = {}, upperIsDaily, lowerIsDaily, twist = {}, garments = null, useRefs = true, hasLower, hasGuy, hasGuyRef, removeText, extras = [] }) {
   const s = [], photo = (role) => extras.find((e) => e.role === role)?.n;
   const bare = (t) => String(t || '').replace(/^(a|an|the)\s+/i, '').trim();
   const refTop = bare(garments?.top) || (garments ? '' : bare(twist.top));
   const refBottoms = bare(garments?.bottoms) || (garments ? '' : bare(twist.lower));
-  s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in Image 1. She has the exact face and hair from Image 1.`);
-  if (photo('top')) s.push(`She wears the exact top from Image ${photo('top')}. Use Image 2 only for her chest size and skin tone.`);
-  else if (useRefs) s.push(`She wears ${refTop ? `the exact ${refTop} from` : 'the exact top from'} Image 2, with the same fit and cleavage. Give her the exact breast size of the woman in Image 2.`);
-  else s.push('She wears the exact top from Video 1. Give her the exact breast size of the woman in Image 2.');
+  const im = (n, fallback) => n ? `Image ${n}` : fallback;
+  s.push(`Replace ${twist.her || 'the woman'} in Video 1 with the woman in ${im(idx.face, 'the reference face photo')}. She has the exact face and hair from ${im(idx.face, 'that photo')}.`);
+  if (photo('top')) s.push(`She wears the exact top from Image ${photo('top')}. Use ${im(idx.top, 'the top reference')} only for her chest size and skin tone.`);
+  else if (useRefs) s.push(`She wears ${refTop ? `the exact ${refTop} from` : 'the exact top from'} ${im(idx.top, 'the top reference photo')}, with the same fit and cleavage. Give her the exact breast size of the woman in ${im(idx.top, 'the top reference photo')}.`);
+  else s.push(`She wears the exact top from Video 1.${idx.top ? ` Give her the exact breast size of the woman in Image ${idx.top}.` : ''}`);
   if (photo('bottoms')) s.push(`She wears the exact bottoms from Image ${photo('bottoms')}.`);
-  else if (useRefs) s.push(`She wears ${refBottoms ? `the exact ${refBottoms} from` : 'the exact bottoms from'} Image 3.`);
+  else if (useRefs) s.push(`She wears ${refBottoms ? `the exact ${refBottoms} from` : 'the exact bottoms from'} ${im(idx.lower, 'the lower reference photo')}.`);
   else s.push('She wears the exact bottoms and shoes from Video 1.');
   if (photo('shoes')) s.push(`She wears the exact shoes from Image ${photo('shoes')}.`);
   if (useRefs) s.push('Use only the clothing and body from the reference images, not from Video 1.');
   else s.push('Keep the clothing from Video 1 and ignore the clothing in the reference images.');
-  if (hasLower) s.push('Give her the exact waist, hips, thigh and butt size of the woman in Image 3. Use Image 3 only for her lower body shape.');
+  if (hasLower) s.push(`Give her the exact waist, hips, thigh and butt size of the woman in ${im(idx.lower, 'the lower reference photo')}. Use that photo only for her lower body shape.`);
   if (twist.guy || hasGuy) s.push(hasGuyRef
-    ? `Replace ${twist.other || 'the man'} in Video 1 with the man from Image ${hasLower ? 4 : 3}. He has the exact face and long dreadlocks from that Image and the noticeable bulge in his sweatpants. Use that Image only for him. His build and clothes are as described here: ${twist.guy || MALE_DEFAULT}.`
+    ? `Replace ${twist.other || 'the man'} in Video 1 with the man from Image ${idx.guy}. He has the exact face and long dreadlocks from that Image and the noticeable bulge in his sweatpants. Use that Image only for him. His build and clothes are as described here: ${twist.guy || MALE_DEFAULT}.`
     : `Replace ${twist.other || 'the man'} in Video 1 with ${twist.guy || MALE_DEFAULT}.`);
   if (photo('other')) s.push(`The new outfit for ${twist.other || 'the other person'} is the exact outfit from Image ${photo('other')}, instead of any other clothes described.`);
   if (twist.swap) s.push(`${twist.swap}.`);
@@ -222,7 +240,7 @@ function dropState(d) {
   const inp = d.refs && d.twist ? renderInput(d) : null;
   return { id: d.id, pickId: d.pickId, url: d.url, status: d.status, step: d.step, error: d.error, startedAt: d.startedAt,
     summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, edit: d.twist?.edit || '', twistWhy: d.twistWhy, brain: d.brain, texts: d.texts || [], reply: d.reply || '', asks: d.asks || [],
-    refs: (d.usedRefs || inp?.refs || []).map((r) => ({ id: r.n ? r.id : '', name: r.name, use: r.use, thumb: r.thumb })), prompt: d.prompt || inp?.prompt || '',
+    refs: (d.usedRefs || inp?.refs || []).map((r) => ({ id: r.n ? r.id : '', photo: r.photo || (r.n ? r.id : ''), role: r.role || '', name: r.name, use: r.use, thumb: r.thumb })), prompt: d.prompt || inp?.prompt || '',
     estimate: d.clip ? wanCost(d.resolution, d.clip.dur, d.duration) : null, resolution: d.resolution, removeText: Boolean(d.removeText),
     useRefs: d.useRefs !== false, garments: d.garments || null, notice: d.notice || '', cut: d.cut || null,
     src: d.job?.src ? { url: `/rf/${d.job.src.token}`, w: d.job.src.w, h: d.job.src.h, dur: d.job.src.dur } : null, clip: d.clip ? { url: `/rf/${d.clip.token}`, dur: d.clip.dur } : null, outfit: d.outfit, cost: d.cost, video: d.video, igZip: d.igZip, ttZip: d.ttZip,
@@ -294,9 +312,13 @@ async function planDrop(d, req) {
     if (!d.refs) await lockRefs(d);
     if (d.useRefs !== false && !d.garments) {
       try {
+        const R = d.refs, hidden = new Set(R.hidden || []), roles = R.roles || {};
+        const all = [['face', R.face, roles.face || 'face'], ['upper', R.upper, roles.upper || 'top'], ['lower', R.lower, roles.lower || 'lower'], ['guy', R.guy, roles.guy || 'guy']];
+        const byRole = (role) => all.find(([key, img, r]) => img && !hidden.has(key) && r === role)?.[1];
         const imgs = [];
-        if (d.refs.upper) imgs.push(await readRef(d.refs.upper.url));
-        if (d.refs.lower) imgs.push(await readRef(d.refs.lower.url));
+        const top = byRole('top'), lower = byRole('lower');
+        if (top?.url) imgs.push(await readRef(top.url));
+        if (lower?.url) imgs.push(await readRef(lower.url));
         if (imgs.length) d.garments = await describeGarments(imgs);
       } catch (e) { console.warn(`[daily] garment describe failed: ${e.message}`); }
     }
@@ -553,10 +575,12 @@ export function mountDaily(app) {
     const d = inReview(req, res); if (!d) return;
     const b = req.body, note = String(b.note || '').replace(/\s+/g, ' ').trim().slice(0, 200);
     if (!PHOTO_ROLES[b.role]) return res.status(400).json({ error: 'pick what the photo is for' });
-    if (b.role === 'more' && note.length < 4) return res.status(400).json({ error: 'write what the photo is for' });
-    if ((b.role === 'other' || b.role === 'face') && !d.hasGuy) return res.status(400).json({ error: 'there is no other person in this video' });
+    if (['more', 'other'].includes(b.role) && note.length < 4) return res.status(400).json({ error: 'write what the photo is for' });
+    if (b.role === 'guy' && !d.hasGuy) return res.status(400).json({ error: 'there is no other person in this video' });
     if (d.extras.length >= MAX_EXTRAS) return res.status(400).json({ error: `${MAX_EXTRAS} extra photos at most` });
-    if (!['more', 'face'].includes(b.role) && d.extras.some((e) => e.role === b.role)) return res.status(400).json({ error: `there already is a photo for ${PHOTO_ROLES[b.role]}, remove that one first` });
+    const baseKey = { face: 'face', top: 'upper', lower: 'lower', guy: 'guy' }[b.role];
+    if (baseKey) { d.refs.hidden = (d.refs.hidden || []).filter((k) => k !== baseKey); d.refs.roles = { ...(d.refs.roles || {}), [baseKey]: b.role }; }
+    d.garments = null; d.prompt = '';
     d.fixing = true;
     try {
       let e;
@@ -580,7 +604,30 @@ export function mountDaily(app) {
   }));
   r.post('/photo/remove', (req, res) => {
     const d = inReview(req, res); if (!d) return;
-    d.extras = d.extras.filter((e) => e.id !== req.body.photo);
+    const p = String(req.body?.photo || '');
+    if (['face', 'upper', 'lower', 'guy'].includes(p)) d.refs.hidden = [...new Set([...(d.refs.hidden || []), p])];
+    else d.extras = d.extras.filter((e) => e.id !== p);
+    d.garments = null; d.prompt = '';
+    res.json(dropState(d));
+  });
+  // Re-label a photo (base or added): { id, photo, role, note }
+  r.post('/photo/update', (req, res) => {
+    const d = inReview(req, res); if (!d) return;
+    const p = String(req.body?.photo || ''), role = String(req.body?.role || '');
+    if (!PHOTO_ROLES[role] || !['face', 'top', 'lower', 'full', 'guy', 'other'].includes(role)) return res.status(400).json({ error: 'pick a valid role' });
+    if (role === 'guy' && !d.hasGuy) return res.status(400).json({ error: 'there is no other person in this video' });
+    const note = String(req.body?.note || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (role === 'other' && note.length < 4) return res.status(400).json({ error: 'write what the photo is for' });
+    if (['face', 'upper', 'lower', 'guy'].includes(p)) {
+      if ((d.refs.hidden || []).includes(p)) d.refs.hidden = d.refs.hidden.filter((k) => k !== p);
+      d.refs.roles = { ...(d.refs.roles || {}), [p]: role };
+    } else {
+      const e = d.extras.find((x) => x.id === p);
+      if (!e) return res.status(404).json({ error: 'photo not found' });
+      e.role = role; if (note) e.note = note;
+      if (!e.line || role === 'other') e.line = `Use IMAGE_N for this: ${note || ROLE_LABEL[role]}`;
+    }
+    d.garments = null; d.prompt = '';
     res.json(dropState(d));
   });
   // Save what she typed, so the prompt on the page is always the one that gets used: { id, twist, texts }
