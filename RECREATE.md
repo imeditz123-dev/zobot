@@ -10,7 +10,7 @@ Open it on your phone: `https://<your-app>.up.railway.app/recreate.html`
 ## Flow
 1. **Video:** copy a TikTok / Instagram / X / YouTube link and open the app (or tap Paste),
    or upload a video from your camera roll. Downloads are watermark-free where the site allows.
-2. **Trim & crop:** trim to the part you want (Happy Wan accepts 1 to 15 seconds), pick an aspect
+2. **Trim & crop:** trim to the part you want (Happy Wan accepts 2 to 45 seconds), pick an aspect
    preset (9:16, 1:1, 16:9, 4:3, 3:4), freeform, or zoom/pinch inside a preset. Tap Apply.
 3. **Your model:** your saved reference library. Tap images in order: the first is "Image 1",
    the second "Image 2", and so on. Upload images or add one from a link (on WaveSpeed: open
@@ -18,7 +18,7 @@ Open it on your phone: `https://<your-app>.up.railway.app/recreate.html`
 4. **Prompt:** pick a template (Face swap, Full body swap, Swap + new outfit, Recreate scene,
    Custom) and tap Auto-write. Gemini looks at your images and the clip and writes a Happy Wan
    prompt that refers to "Image 1" / "Video 1". Edit it if you like.
-5. **Generate:** resolution, output aspect, length (clip + output must be 30 s or less),
+5. **Generate:** 720p, output aspect and length (up to 45 s; the clip is billed too),
    audio, optional seed. Live cost estimate. Results save to a list on your phone.
 
 ## Image mode (Recreate an image)
@@ -80,7 +80,7 @@ H.264 so it previews on every phone.
 
 ## Costs and limits
 - Happy Wan: $0.0475/s (480p), $0.095/s (720p), $0.19/s (1080p) of output. Daily renders always use 720p.
-- Reference video: 1 to 15 s, max 100 MB (the app enforces this). Clip + output: 30 s max (model limit 45 s).
+- Reference video: 2 to 45 s, max 100 MB (the app enforces this). Output: up to 45 s, billed together with the clip.
 - Up to 10 reference images per generation.
 
 ## Why it will not blow your free limits

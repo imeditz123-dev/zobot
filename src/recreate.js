@@ -3,7 +3,7 @@
 // Flow:
 //   1. Get a source video: paste a TikTok / Instagram / X / YouTube link (yt-dlp, kept fresh
 //      automatically; optional cobalt API fallback) or upload a file from the phone.
-//   2. Edit: trim (Wan reference videos must be 1 to 15 s) + crop (aspect presets, freeform,
+//   2. Edit: trim (Happy Wan reference videos can be 2 to 45 s) + crop (aspect presets, freeform,
 //      zoom/pan). Rendered server-side with ffmpeg.
 //   3. Pick reference images from your library (Supabase Storage, tiny thumbs for the grid).
 //   4. Prompt: pick a template, Gemini writes a Happy Wan prompt that refers to inputs by
@@ -35,13 +35,16 @@ import { noteGemini } from './alerts.js';
 const WORK_ROOT = process.env.RECREATE_WORK_DIR || join(tmpdir(), 'recreate-jobs');
 const FFPROBE = process.env.FFPROBE_BIN || 'ffprobe';
 const WAN_MODEL = process.env.RECREATE_VIDEO_MODEL || 'alibaba/happywan/reference-to-video';
+const HAPPY = /happywan/i.test(WAN_MODEL);
+const MAX_IN = HAPPY ? 45 : 15;      // reference clip limit
+const MAX_OUT = HAPPY ? 45 : 30;     // output limit; older models cap input + output at 30 s
 const VISION_MODEL = process.env.RECREATE_VISION_MODEL || 'gemini-2.5-flash';
 const BUCKET = 'ref-library';
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;         // temp videos are deleted after 6 h
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
 const PRICE_PER_SEC = { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 };
-// Happy Wan bills the seconds of the reference clip (1 to 15, rounded up) as well as the seconds of the new video.
-const wanCost = (resolution, inSec, outSec) => +(PRICE_PER_SEC[resolution] * (Math.min(15, Math.max(1, Math.ceil(inSec - 0.05))) + outSec)).toFixed(2);
+// Happy Wan bills the seconds of the reference clip (2 to 45, rounded up) as well as the seconds of the new video.
+const wanCost = (resolution, inSec, outSec) => +(PRICE_PER_SEC[resolution] * (Math.min(MAX_IN, Math.max(1, Math.ceil(inSec - 0.05))) + outSec)).toFixed(2);
 const WAN_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
 // Image mode: put your model into a reference photo with an image-edit model (prices per WaveSpeed docs, Oct 2026).
@@ -380,7 +383,7 @@ async function renderEdit(job, { start, end, crop }) {
   const src = job.src;
   const s = clamp(Number(start) || 0, 0, Math.max(0, src.dur - 1));
   let e = clamp(Number(end) || src.dur, s + 1, src.dur || s + 1);
-  if (e - s > 15) e = s + 15;                       // Wan: each reference video is 1 to 15 s
+  if (e - s > MAX_IN) e = s + MAX_IN;               // model limit per reference video
   const len = Math.max(1, e - s);
 
   // crop arrives normalized (0..1) relative to the displayed frame
@@ -689,7 +692,7 @@ setInterval(async () => {
 export const _forTests = { makeJob, finishGen };
 // Shared with the TikTok Shop section (src/shop.js): same jobs, downloader, file serving and cleaner.
 export const core = { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, readRef, probe, getCookiesPath, downloadLink,
-  getEncoderArgs, processDownload, finishGen, WORK_ROOT, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, wanCost, renderEdit };
+  getEncoderArgs, processDownload, finishGen, WORK_ROOT, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, MAX_IN, MAX_OUT, wanCost, renderEdit };
 
 export function mountRecreate(app) {
   const r = express.Router();
@@ -841,15 +844,15 @@ export function mountRecreate(app) {
     const job = getJob(req, res); if (!job) return;
     const clip = job.edit || job.src;
     if (!clip) return res.status(400).json({ error: 'no video yet' });
-    if (clip.dur > 15.5) return res.status(400).json({ error: 'trim the video to 15 seconds or less first (Wan limit)' });
+    if (clip.dur > MAX_IN + 0.5) return res.status(400).json({ error: `trim the video to ${MAX_IN} seconds or less first (model limit)` });
     const b = req.body || {};
     const prompt = String(b.prompt || '').trim();
     if (!prompt) return res.status(400).json({ error: 'write or auto-generate a prompt first' });
     const refUrls = (Array.isArray(b.refUrls) ? b.refUrls : []).filter((u) => /^https:\/\//.test(u)).slice(0, 10);
     const resolution = ['480p', '720p', '1080p'].includes(b.resolution) ? b.resolution : '720p';
     const aspect = WAN_ASPECTS.includes(b.aspect_ratio) ? b.aspect_ratio : '9:16';
-    const maxOut = Math.max(2, Math.floor(30 - clip.dur));   // input + output <= 30 s
-    const duration = clamp(Math.round(Number(b.duration) || clip.dur), 2, Math.min(30, maxOut));
+    const maxOut = HAPPY ? MAX_OUT : Math.max(2, Math.floor(30 - clip.dur));   // older models cap input + output at 30 s
+    const duration = clamp(Math.round(Number(b.duration) || clip.dur), 2, Math.min(MAX_OUT, maxOut));
 
     const input = {
       prompt,

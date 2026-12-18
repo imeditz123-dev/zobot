@@ -1,7 +1,7 @@
 // Daily drops: every day the finder (finder.js) adds 3 rising reels from the creators you watch, chosen
 // with your playbook. At 12:00 PM Central you get a push with today's picks. You can also ask for a reel
 // in your own words, or paste a link. Nothing paid runs until you tap "Make it"; then it runs by itself:
-//   download -> trim to 15 s -> age check and twist plan (twist.js) -> you see the photos, the final prompt and the
+//   download -> trim to the model's limit (45 s) -> age check and twist plan (twist.js) -> you see the photos, the final prompt and the
 //   texts, correct it in your own words or by hand, and approve ->
 //   Happy Wan with your locked references (face, top, lower body, guy), today's outfit and the twist -> audience copies for Instagram and
 //   TikTok (different hooks, captions, hashtags and text style) -> one zip "folder" per platform.
@@ -26,7 +26,7 @@ import { buildPlatformCopies, writeZip, DEFAULT_AUDIENCES } from './variants.js'
 import { addCreators, removeCreator, listCreators, suggest, progress, keepScrolling, explore, directLink, refFor } from './finder.js';
 
 const { jobs, files, makeJob, logLine, registerFile, fileUrl, localRefUrls, probe, getEncoderArgs, processDownload,
-  finishGen, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, wanCost, renderEdit, readRef, WORK_ROOT } = core;
+  finishGen, listLibrary, saveToLibrary, imageToJpegs, WAN_MODEL, MAX_IN, MAX_OUT, wanCost, renderEdit, readRef, WORK_ROOT } = core;
 
 const TZ = process.env.DAILY_TZ || 'America/Chicago';
 const PUSH_AT = process.env.DAILY_PUSH_AT || '12:00';
@@ -283,7 +283,7 @@ async function prepareDrop(d, req) {
       if (job.status !== 'ready') throw new Error(/instagram\.com/i.test(d.url)
         ? 'Instagram does not give this video to the app without a login. Save it on your phone or record your screen, then upload it here.' : job.error || 'download failed');
     }
-    if (d.trimFirst || (d.canTrim && job.src.dur > 15.2)) { d.status = 'trim'; step('pick the part you want'); job.variants.busy = false; return; }
+    if (d.trimFirst || (d.canTrim && job.src.dur > MAX_IN + 0.2)) { d.status = 'trim'; step('pick the part you want'); job.variants.busy = false; return; }
   } catch (e) { return failDrop(d, e); }
   await planDrop(d, req);
 }
@@ -292,12 +292,12 @@ async function prepareDrop(d, req) {
 async function planDrop(d, req) {
   const job = d.job, step = stepper(d);
   try {
-    step(d.cut ? 'cutting your clip' : 'trimming to 15 s');
+    step(d.cut ? 'cutting your clip' : `trimming to ${MAX_IN} s`);
     let clip = job.src;
     if (d.cut) clip = await renderEdit(job, d.cut);
-    else if (clip.dur > 15.2) {
-      const out = join(job.dir, 'clip15.mp4');
-      await run(FFMPEG, ['-y', '-i', clip.path, '-t', '15', ...(await getEncoderArgs()), '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out], { timeoutMs: 300000 });
+    else if (clip.dur > MAX_IN + 0.2) {
+      const out = join(job.dir, 'clip.mp4');
+      await run(FFMPEG, ['-y', '-i', clip.path, '-t', String(MAX_IN), ...(await getEncoderArgs()), '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out], { timeoutMs: 300000 });
       clip = { path: out, token: registerFile(out, job.id), ...(await probe(out)) };
     }
 
@@ -325,7 +325,7 @@ async function planDrop(d, req) {
     }
     if (!d.hasGuy) d.extras = d.extras.filter((e) => e.role !== 'other');   // the new part of the clip has only her in it
     d.clip = clip;
-    d.duration = Math.max(2, Math.min(15, Math.round(clip.dur)));
+    d.duration = Math.max(2, Math.min(MAX_OUT, Math.round(clip.dur)));
     if (d.review) {
       d.status = 'review'; step('waiting for your OK');
       job.variants.busy = false;             // waits as long as the video is kept (6 h)

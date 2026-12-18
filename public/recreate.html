@@ -307,7 +307,7 @@
     <input type="range" id="scrub" min="0" max="1" step="0.01" value="0" />
     <span class="tlabel" id="nowLbl">0.0s</span>
   </div>
-  <label>Trim (Wan takes 1 to 15 seconds)</label>
+  <label>Trim (Happy Wan takes 2 to 45 seconds)</label>
   <div class="trimrow">
     <span class="tlabel" id="startLbl">0.0s</span>
     <input type="range" id="startR" min="0" max="1" step="0.05" value="0" />
@@ -344,7 +344,7 @@
   <details style="margin-top:8px"><summary>📦 Batch: many links at once (runs everything automatically)</summary>
     <textarea id="sBatch" placeholder="One link per line"></textarea>
     <button class="wide" id="sBatchGo">⚡ Make all with my settings</button>
-    <div class="status">Uses your picks in step 2 and settings in step 3. Each video costs roughly what step 3 shows per 15s.</div>
+    <div class="status">Uses your picks in step 2 and settings in step 3. Each video costs roughly what step 3 shows per 15s; longer clips cost more.</div>
     <div id="sBatchList"></div>
   </details>
 </div>
@@ -403,7 +403,7 @@
   <label>Output aspect ratio</label>
   <div class="chips" id="outAspChips"></div>
   <label>Length: <b id="durLbl">5s</b> <span id="durNote" class="warn"></span></label>
-  <input type="range" id="dur" min="2" max="15" step="1" value="5" />
+  <input type="range" id="dur" min="2" max="45" step="1" value="5" />
   <div class="row" style="margin-top:6px">
     <label class="grow" style="margin:0"><input type="checkbox" id="audio" checked /> Generate audio</label>
     <label class="grow" style="margin:0"><input type="checkbox" id="expand" /> Prompt expansion</label>
@@ -554,8 +554,9 @@ const qs = new URLSearchParams(location.search);
 const fmt = (s) => (Math.max(0, s || 0)).toFixed(1) + 's';
 const WAN_ASPECTS = ['9:16','1:1','16:9','4:3','3:4'];
 const PRICES = { '480p':0.0475, '720p':0.095, '1080p':0.19 };
+const MAX_IN = 45, MAX_OUT = 45;
 // Wan bills the seconds of the original clip and the seconds of the new video.
-const wanPrice = (r, inSec, outSec = Math.max(2, Math.min(15, Math.round(inSec)))) => PRICES[r] * (Math.min(15, Math.max(1, Math.ceil(inSec - 0.05))) + outSec);
+const wanPrice = (r, inSec, outSec = Math.max(2, Math.min(MAX_OUT, Math.round(inSec)))) => PRICES[r] * (Math.min(MAX_IN, Math.max(1, Math.ceil(inSec - 0.05))) + outSec);
 const TEMPLATES = [
   ['faceswap','Face swap'], ['fullswap','Full body swap'], ['recreate','Recreate scene'], ['custom','Custom'],
 ];
@@ -684,7 +685,7 @@ function onSourceReady() {
   const maxH = Math.min(window.innerHeight * 0.58, 560);
   const w = Math.min(stage.parentElement.clientWidth - 28, maxH * s.w / s.h);
   stage.style.width = w + 'px'; stage.style.height = (w * s.h / s.w) + 'px';
-  startT = 0; endT = Math.min(s.dur, 15);
+  startT = 0; endT = Math.min(s.dur, MAX_IN);
   $('startR').max = $('endR').max = $('scrub').max = s.dur;
   $('startR').value = 0; $('endR').value = endT;
   setAspect('orig');
@@ -788,11 +789,11 @@ $('scrub').oninput = () => { vid.currentTime = Number($('scrub').value); };
 function updateTrim(changed) {
   startT = Number($('startR').value); endT = Number($('endR').value);
   if (endT - startT < 1) { if (changed === 'start') endT = Math.min(job.src.dur, startT + 1); else startT = Math.max(0, endT - 1); }
-  if (endT - startT > 15) { if (changed === 'start') endT = startT + 15; else startT = endT - 15; }
+  if (endT - startT > MAX_IN) { if (changed === 'start') endT = startT + MAX_IN; else startT = endT - MAX_IN; }
   $('startR').value = startT; $('endR').value = endT;
   $('startLbl').textContent = fmt(startT); $('endLbl').textContent = fmt(endT);
   const len = endT - startT;
-  setStatus('trimStatus', `Clip length: <b>${fmt(len)}</b>${job.src.dur > 15 ? ' (source is longer than 15s, so pick your best 15s)' : ''}`);
+  setStatus('trimStatus', `Clip length: <b>${fmt(len)}</b>${job.src.dur > MAX_IN ? ' (source is longer than 455s, so pick your best 15s)' : ''}`);
   if (!durTouched) updateDur();
 }
 $('startR').oninput = () => { updateTrim('start'); vid.currentTime = startT; };
@@ -1220,11 +1221,11 @@ function buildOutAsp() {
   $('outAspChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { outAspect = b.dataset.a; outAspectTouched = true; buildOutAsp(); });
 }
 function updateDur() {
-  const len = clipLen(), max = Math.max(2, Math.min(30, Math.floor(30 - len)));
+  const len = clipLen(), max = MAX_OUT;
   $('dur').max = max;
   if (!durTouched) $('dur').value = Math.min(max, Math.max(2, Math.round(len)));
   $('durLbl').textContent = $('dur').value + 's';
-  $('durNote').textContent = max < 30 ? ` (max ${max}s: clip + output must be 30s or less)` : '';
+  $('durNote').textContent = ` (output up to ${MAX_OUT}s, the clip is billed too)`;
   updateCost();
 }
 $('dur').oninput = () => { durTouched = true; updateDur(); };
@@ -1237,7 +1238,7 @@ $('genBtn').onclick = async () => {
   const prompt = $('prompt').value.trim();
   if (!prompt) return setStatus('genStatus','Write or auto-write a prompt first (step 4).','warn');
   const len = clipLen();
-  if (!job.edit && job.src.dur > 15) return setStatus('genStatus','Your video is longer than 15s. Trim it and tap Apply in step 2.','warn');
+  if (!job.edit && job.src.dur > MAX_IN) return setStatus('genStatus','Your video is longer than 45s. Trim it and tap Apply in step 2.','warn');
   if (!job.edit && (aspectMode !== 'orig' || startT > 0.05 || endT < job.src.dur - 0.05)) {
     if (!confirm('You changed the trim/crop but did not tap Apply, so the full original clip will be used. Continue?')) return;
   }
@@ -1775,11 +1776,11 @@ function tTrim(changed) {
   if (changed) { T.s = Number($('tStart').value); T.e = Number($('tEnd').value); }
   if (T.e - T.s < 1) { if (changed === 'end') T.s = Math.max(0, T.e - 1); else { T.s = Math.min(T.s, Math.max(0, L - 1)); T.e = Math.min(L, T.s + 1); } }
   if (T.e < 1) T.e = Math.min(1, L);
-  if (T.e - T.s > 15) { if (changed === 'end') T.s = T.e - 15; else T.e = T.s + 15; }
+  if (T.e - T.s > MAX_IN) { if (changed === 'end') T.s = T.e - MAX_IN; else T.e = T.s + MAX_IN; }
   $('tStart').value = T.s; $('tEnd').value = T.e; $('tS0').textContent = fmt(T.s); $('tE0').textContent = fmt(T.e);
   const len = T.e - T.s, r = T.x.resolution, cost = wanPrice(r, len);
-  let fits = 15; while (fits > 1 && D.balance != null && wanPrice(r, fits) > D.balance) fits--;
-  setStatus('tInfo', `<b>${fmt(len)}</b> of ${fmt(L)}, 15 s at most. The render will cost about <b>${money2(cost)}</b> in ${r}.${creditNote(cost)}${D.balance != null && D.balance < cost ? (wanPrice(r, fits) <= D.balance ? ` Up to ${fits} s fits.` : '') + ' You can also pick a lower quality in the next step.' : ''}`);
+  let fits = MAX_IN; while (fits > 1 && D.balance != null && wanPrice(r, fits) > D.balance) fits--;
+  setStatus('tInfo', `<b>${fmt(len)}</b> of ${fmt(L)},  s at most. The render will cost about <b>${money2(cost)}</b> in ${r}.${creditNote(cost)}${D.balance != null && D.balance < cost ? (wanPrice(r, fits) <= D.balance ? ` Up to ${fits} s fits.` : '') + ' You can also pick a lower quality in the next step.' : ''}`);
 }
 $('tStart').oninput = () => { tTrim('start'); $('tVid').currentTime = T.s; };
 $('tEnd').oninput = () => { tTrim('end'); $('tVid').currentTime = Math.max(T.s, T.e - .2); };
@@ -2044,7 +2045,7 @@ function renderD() {
     store.set('daily_aud', JSON.stringify(dAud)); renderD();
   });
   $('dResChips').innerHTML = `<button class="chip on" data-r="720p">720p · up to ${money2(wanPrice('720p', 15))}</button>`;
-  $('dBal').innerHTML = `The price is for a 15 s clip, shorter clips cost less.${D.balance == null ? '' : ` WaveSpeed credits left: <b>${money2(D.balance)}</b>`}`;
+  $('dBal').innerHTML = `The price is for a 45 s clip, shorter clips cost less.${D.balance == null ? '' : ` WaveSpeed credits left: <b>${money2(D.balance)}</b>`}`;
   $('dResChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { dRes = '720p'; store.set('daily_res', dRes); renderD(); });
   setStatus('dRefs', `Always used: face <b>${esc(D.pins.face)}</b>, top <b>${esc(D.pins.upper)}</b> (or today's fresh outfit), lower body <b>${esc(D.pins.lower)}</b>, male model face + sweatpants bulge <b>${esc(D.pins.guy)}</b> (added automatically when a guy is in the video). You see the photos, the prompt and every text before you pay. Audiences: ${esc((dAud.length ? dAud : D.audiences.slice(0, 4)).join(', '))}.`);
   $('dPicks').innerHTML = D.picks.map(pickHtml).join('');
@@ -2075,7 +2076,7 @@ function renderD() {
 async function dMake(body) {
   const removeText = $('dNoText').checked, review = $('dReview').checked;
   const auds = dAud.length ? dAud : D.audiences.slice(0, 4);
-  if (!review && !confirm(`Make this video?\n\nHappy Wan ${dRes}, up to about ${money2(wanPrice(dRes, 15))} (15 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen one copy without text and 5 or more with different texts, for Instagram + TikTok (free).`)) return;
+  if (!review && !confirm(`Make this video?\n\nHappy Wan ${dRes}, up to about ${money2(wanPrice(dRes, 45))} (45 s max)\nText and emojis: ${removeText ? 'removed' : 'kept'}\nthen one copy without text and 5 or more with different texts, for Instagram + TikTok (free).`)) return;
   try { tSeen.add((await dApi('/make', { ...body, audiences: auds, resolution: dRes, removeText, review })).id); dLoad(); $('d3').scrollIntoView({ behavior: 'smooth' }); }
   catch (e) { alert(e.message); }
 }
