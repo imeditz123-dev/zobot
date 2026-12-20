@@ -945,7 +945,8 @@ export function mountRecreate(app) {
       if (f && existsSync(f.path)) sourcePath = f.path;
     }
     const remote = found?.gen?.url || giveUrl;
-    const driveId = found?.gen?.drive?.id || String(req.body?.driveId || '');
+    let driveId = found?.gen?.drive?.id || String(req.body?.driveId || '');
+    if (!driveId) driveId = ((found?.gen?.drive?.link || req.body?.driveLink || '').match(/\/d\/([-\w]+)/) || [])[1] || '';
     try {
       const nj = makeJob();
       nj.kind = 'video';
@@ -954,11 +955,24 @@ export function mountRecreate(app) {
       if (sourcePath) await copyFile(sourcePath, out);
       else {
         // Older generations have no stored source: reuse their finished video instead.
-        const u = driveId ? `https://drive.google.com/uc?id=${encodeURIComponent(driveId)}&export=download` : remote;
-        if (!/^https?:\/\//.test(u || '')) return res.status(410).json({ error: 'that generation expired, paste the video link again' });
-        const up = await fetch(u);
-        if (!up.ok) return res.status(410).json({ error: `could not load that old video (HTTP ${up.status})` });
-        await pipeline(Readable.fromWeb(up.body), createWriteStream(out));
+        const urls = [];
+        if (driveId) urls.push(`https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`);
+        if (/^https?:\/\//.test(remote || '')) {
+          urls.push(remote);
+          if (process.env.PUBLIC_BASE_URL && remote.includes('/rf/')) urls.push(remote.replace(/^https?:\/\/[^/]+/, process.env.PUBLIC_BASE_URL.replace(/\/+$/, '')));
+        }
+        if (!urls.length) return res.status(410).json({ error: 'that generation expired, paste the video link again' });
+        let last = 0;
+        for (const u of [...new Set(urls)]) {
+          try {
+            const up = await fetch(u);
+            if (!up.ok) { last = up.status; continue; }
+            if (!/^(video\/|application\/octet-stream)/i.test(up.headers.get('content-type') || '')) continue;
+            await pipeline(Readable.fromWeb(up.body), createWriteStream(out));
+            last = 0; break;
+          } catch { last = 0; }
+        }
+        if (last || !existsSync(out)) return res.status(410).json({ error: `that old video is gone${last ? ` (HTTP ${last})` : ''}; paste the result link or make a new video` });
       }
       const info = await probe(out);
       nj.src = { path: out, token: registerFile(out, nj.id), w: info.w, h: info.h, dur: info.dur };
@@ -966,7 +980,7 @@ export function mountRecreate(app) {
       logLine(nj, sourcePath ? 'reopened from a past generation' : 'reopened from an old result video');
       const saved = Array.isArray(found?.gen?.refUrls) ? found.gen.refUrls : [];
       const refUrls = saved.length ? saved : await ensureFace([]);   // old generations stored no refs
-      res.json({ jobId: nj.id, prompt: found?.gen?.prompt || String(req.body?.prompt || ''), refUrls, params: found?.gen?.params,
+      res.json({ jobId: nj.id, prompt: String(req.body?.prompt || found?.gen?.prompt || ''), refUrls, params: found?.gen?.params,
         model: found?.gen?.params?.modelKey || DEFAULT_MODEL, reusedResult: !sourcePath });
     } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); }
   });

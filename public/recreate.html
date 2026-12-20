@@ -122,7 +122,7 @@
   .vitem label { margin-top:8px; } .vitem textarea { min-height:0; font-size:16px; }
   .refs { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:8px; } .refs img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:#1a202c; display:block; }
   .refs div { font-size:12px; line-height:1.35; } .refs select { font-size:12px; padding:5px 6px; margin:3px 0; width:100%; } .prompt { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; background:#151a24; border-radius:8px; padding:10px; margin-top:6px; }
-  .ainputs { margin:6px 0; font-size:13px; } .ainputs .refs { margin-top:4px; }
+  .ainputs { margin:6px 0; font-size:13px; } .ainputs .refs { margin-top:4px; } .ainputs textarea.prompt { width:100%; box-sizing:border-box; }
   .varlinks { font-size:12px; line-height:1.5; background:#0e121a; border:1px solid var(--line); border-radius:8px; padding:8px; margin-top:4px; } .varlinks a { margin-left:4px; }
   .vitem h4 { margin:18px 0 2px; font-size:15px; }
   .vitem { background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; }
@@ -716,9 +716,9 @@ function onSourceReady() {
   } else loadLibrary();
 }
 
-async function retryGen({ genId, url, driveId, prompt, refUrls }) {
+async function retryGen({ genId, url, driveId, driveLink, prompt, refUrls }) {
   try {
-    const r = await api('/retry', { genId, url, driveId, prompt, refUrls });
+    const r = await api('/retry', { genId, url, driveId, driveLink, prompt, refUrls });
     pendingRetry = r;
     if (r.model && vModels[r.model]) applyModel(r.model);
     setMode('video');
@@ -2317,7 +2317,7 @@ function resultHtml(g, live) {
       <button data-copy="${g.drive?.link || g.url}">🔗 Copy</button>
       ${!isImg && /\/rf\//.test(g.url || '') ? `<button data-var="${g.url}">🧪 More variants</button>` : ''}
     </div>
-    ${g.prompt || (g.refUrls || []).length ? `<details class="ainputs" open><summary>Inputs used</summary>${g.prompt ? `<div class="prompt">${esc(g.prompt)}</div>` : ''}${(g.refUrls || []).length ? `<div class="refs">${g.refUrls.map((u) => `<div><img src="${esc(u)}" alt="" loading="lazy"></div>`).join('')}</div>` : ''}</details>` : ''}
+    ${g.prompt || g.retryable || g.url ? `<details class="ainputs" open><summary>Inputs used — edit the prompt before recreating</summary>${g.prompt || g.retryable || g.url ? `<textarea class="prompt" data-retry-prompt rows="4">${esc(g.prompt || '')}</textarea>` : ''}${(g.refUrls || []).length ? `<div class="refs">${g.refUrls.map((u) => `<div><img src="${esc(u)}" alt="" loading="lazy"></div>`).join('')}</div>` : ''}</details>` : ''}
     ${variantsHtml(g.variants)}
     ${!isImg && (g.retryable || g.url) ? `<div class="links"><button data-retry="${esc(g.id || '')}" data-retry-url="${esc(g.url || '')}">↻ ${g.retryable ? 'Recreate with these inputs' : 'Recreate from this old video'}</button></div>${!g.retryable ? '<div class="status warn">Old generation: it reuses this finished video as the source. Reference photos may be empty.</div>' : ''}` : ''}
     ${live ? `<div class="status">${isImg ? 'iPhone: press and hold the image, then Save to Photos.' : 'iPhone: tap Open, then Share → Save Video to put it in Photos.'}</div>` : ''}</div>`;
@@ -2326,7 +2326,7 @@ function bindCopy(root) {
   root.querySelectorAll('[data-var]').forEach((b) => b.onclick = () => { setMode('variants'); vSetSource({ url: b.dataset.var }); });
   root.querySelectorAll('[data-retry]').forEach((b) => b.onclick = () => {
     const h = JSON.parse(store.get('recreate_history', '[]') || '[]').find((x) => (b.dataset.retry && x.id === b.dataset.retry) || x.url === b.dataset.retryUrl) || {};
-    retryGen({ genId: b.dataset.retry, url: b.dataset.retryUrl, driveId: h.drive?.id, prompt: h.prompt, refUrls: h.refUrls || [] });
+    retryGen({ genId: b.dataset.retry, url: b.dataset.retryUrl, driveId: h.drive?.id, driveLink: h.drive?.link, prompt: b.closest('.hitem').querySelector('[data-retry-prompt]')?.value ?? h.prompt, refUrls: h.refUrls || [] });
   });
   bindCopyOnly(root);
 }
