@@ -399,7 +399,9 @@
 
 <!-- ============ 5. GENERATE ============ -->
 <div class="card locked m-video" id="c5">
-  <div class="step">5 · Generate with Happy Wan</div>
+  <div class="step">5 → Generate video</div>
+  <label>Model</label>
+  <div class="chips" id="modelChips"></div>
   <label>Resolution</label>
   <div class="chips" id="resChips"></div>
   <label>Output aspect ratio</label>
@@ -562,9 +564,10 @@ const store = { get:(k,d='')=>{ try { return localStorage.getItem(k) ?? d; } cat
                 set:(k,v)=>{ try { localStorage.setItem(k,v); } catch {} } };
 const qs = new URLSearchParams(location.search);
 const fmt = (s) => (Math.max(0, s || 0)).toFixed(1) + 's';
-const WAN_ASPECTS = ['9:16','1:1','16:9','4:3','3:4'];
-const PRICES = { '480p':0.0475, '720p':0.095, '1080p':0.19 };
-const MAX_IN = 45, MAX_OUT = 45;
+let WAN_ASPECTS = ['9:16','1:1','16:9','4:3','3:4'];
+let PRICES = { '480p':0.0475, '720p':0.095, '1080p':0.19 };
+let MAX_IN = 45, MAX_OUT = 45;
+let vModels = {}, vModel = store.get('recreate_model', 'happy');
 // Wan bills the seconds of the original clip and the seconds of the new video.
 const wanPrice = (r, inSec, outSec = Math.max(2, Math.min(MAX_OUT, Math.round(inSec)))) => PRICES[r] * (Math.min(MAX_IN, Math.max(1, Math.ceil(inSec - 0.05))) + outSec);
 const TEMPLATES = [
@@ -717,6 +720,7 @@ async function retryGen({ genId, url, driveId, prompt, refUrls }) {
   try {
     const r = await api('/retry', { genId, url, driveId, prompt, refUrls });
     pendingRetry = r;
+    if (r.model && vModels[r.model]) applyModel(r.model);
     setMode('video');
     resetAll();
     jobId = r.jobId;
@@ -1243,6 +1247,21 @@ function setOutAspectDefault() {
   outAspect = WAN_ASPECTS.includes(aspectMode) ? aspectMode : nearestAspect(crop.w * job.src.w, crop.h * job.src.h);
   buildOutAsp();
 }
+function buildModelChips() {
+  const keys = Object.keys(vModels);
+  if (!keys.length) return;
+  $('modelChips').innerHTML = keys.map((k) => `<button class="chip${k === vModel ? ' on' : ''}" data-m="${k}">${esc(vModels[k].label)}</button>`).join('');
+  $('modelChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => applyModel(b.dataset.m));
+}
+function applyModel(key) {
+  const M = vModels[key]; if (!M) return;
+  vModel = key; PRICES = M.price; MAX_IN = M.maxIn; MAX_OUT = M.maxOut; WAN_ASPECTS = M.aspects;
+  store.set('recreate_model', key);
+  if (!WAN_ASPECTS.includes(outAspect) && job?.src) setOutAspectDefault();
+  buildModelChips(); buildAspectChips(); buildOutAsp();
+  if (job?.src) { updateTrim(); updateDur(); }
+  updateCost();
+}
 function buildRes() {
   $('resChips').innerHTML = `<button class="chip on" data-r="720p">720p</button>`;
   $('resChips').querySelectorAll('.chip').forEach((b) => b.onclick = () => { res = '720p'; store.set('recreate_res', res); buildRes(); updateCost(); });
@@ -1279,13 +1298,13 @@ $('genBtn').onclick = async () => {
   $('genBtn').disabled = true;
   try {
     const r = await api('/generate', {
-      jobId, prompt, refUrls, resolution:res, aspect_ratio:outAspect, duration:Number($('dur').value),
+      jobId, prompt, refUrls, model: vModel, resolution:res, aspect_ratio:outAspect, duration:Number($('dur').value),
       generate_audio: $('audio').checked, enable_prompt_expansion: $('expand').checked,
       ...(seedV ? { seed: parseInt(seedV, 10) } : {}),
       ...(rotNow ? { outfitName: rotNow.name && rotNow.name !== 'ref' ? rotNow.name : rotNow.id } : {}),
     });
     if (rotNow) markOutfitUsed();
-    setStatus('genStatus', `<span class="spin"></span>Rendering on Happy Wan (usually 1 to 6 minutes). Cost about $${r.params.cost}. You can keep this open.`);
+    setStatus('genStatus', `<span class="spin"></span>Rendering on the video model (usually 1 to 6 minutes). Cost about $${r.params.cost}. You can keep this open.`);
     pendingPrompts[r.genId] = prompt;
     poll();
   } catch (e) { setStatus('genStatus', e.message, 'err'); }
@@ -1936,7 +1955,7 @@ function twistHtml(x) {
     <label>Tell the AI what to change about the texts</label>
     <textarea rows="2" maxlength="500" data-tw="asktext" data-id="${x.id}" aria-label="Tell the AI what to change about the texts" placeholder="e.g. more comment bait, keep one dynamic line, make them about the outfit">${esc(dEdit[x.id]?.asktext || '')}</textarea>
     <div class="links"><button data-fixt="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>${dBusy[x.id] ? '<span class="spin"></span>Rewriting the texts…' : '✨ Fix the text split test for free'}</button></div>
-    <h4>Final prompt for Happy Wan</h4><div class="status">Updates when you change something above.</div><div class="prompt">${esc(x.prompt)}</div>
+    <h4>Final prompt</h4><div class="status">Updates when you change something above.</div><div class="prompt">${esc(x.prompt)}</div>
     <h4>Quality</h4><div class="chips"><button class="chip on">720p · ${money2(wanPrice('720p', x.clip.dur))}</button></div>
     <div class="status">Happy Wan bills the seconds of the original clip and of the new video.${creditNote(x.estimate)}</div>
     <div class="links"><button data-render="${x.id}" ${dBusy[x.id] ? 'disabled' : ''}>🎬 Render, about ${money2(x.estimate)}</button><button data-drop-x="${x.id}" aria-label="Remove this video">✕</button></div>`;
@@ -2284,7 +2303,7 @@ function variantsHtml(v) {
 }
 function resultHtml(g, live) {
   const p = g.params || {}, isImg = p.kind === 'image';
-  const meta = `${new Date(g.at || g.startedAt).toLocaleString()} · ${p.model && (isImg || p.recovered) ? esc(p.model) + ' ' : ''}${p.recovered ? '(recovered) ' : ''}${p.resolution || ''} ${p.aspect_ratio || ''} ${p.duration ? p.duration + 's' : ''}${p.cost ? ' · $' + p.cost : ''}`;
+  const meta = `${new Date(g.at || g.startedAt).toLocaleString()} · ${p.model ? esc(p.model) + ' ' : ''}${p.recovered ? '(recovered) ' : ''}${p.resolution || ''} ${p.aspect_ratio || ''} ${p.duration ? p.duration + 's' : ''}${p.cost ? ' · $' + p.cost : ''}`;
   const c = g.clean;
   const badge = !c ? '' : c.ok
     ? `<div class="status ok" style="margin:0 0 4px">🧹 All metadata removed and verified clean${c.removed?.length ? ` (removed: ${esc(c.removed.join(', '))})` : ''}</div>`
@@ -2397,6 +2416,9 @@ buildTpl(); buildRes(); buildRoleFilter(); buildAspectChips(); buildAddRole(); r
 loadLibrary();                                   // your saved images show up as soon as the app opens
 $('pass').addEventListener('change', loadLibrary);
 api('/config').then((c) => {
+  vModels = c.models || {};
+  if (!vModels[vModel]) vModel = c.defaultModel || 'happy';
+  if (vModels[vModel]) applyModel(vModel);
   const miss = [!c.wavespeed && 'WAVESPEED_API_KEY', !c.gemini && 'GEMINI_API_KEY'].filter(Boolean);
   if (miss.length) $('cfgNote').innerHTML = `<span class="err">missing ${miss.join(', ')}</span>`;
 }).catch(() => {});

@@ -34,18 +34,25 @@ import { noteGemini } from './alerts.js';
 // ---- knobs ----
 const WORK_ROOT = process.env.RECREATE_WORK_DIR || join(tmpdir(), 'recreate-jobs');
 const FFPROBE = process.env.FFPROBE_BIN || 'ffprobe';
-const WAN_MODEL = process.env.RECREATE_VIDEO_MODEL || 'alibaba/happywan/reference-to-video';
-const HAPPY = /happywan/i.test(WAN_MODEL);
-const MAX_IN = HAPPY ? 45 : 15;      // reference clip limit
-const MAX_OUT = HAPPY ? 45 : 30;     // output limit; older models cap input + output at 30 s
+// Video models: the reference clip is billed too, so each has its own seconds limits and price.
+export const VIDEO_MODELS = {
+  happy: { path: 'alibaba/happywan/reference-to-video', label: 'Happy Wan', maxIn: 45, maxOut: 45,
+    price: { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 }, aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] },
+  wan3: { path: 'alibaba/wan-3.0/reference-to-video', label: 'Wan 3.0', maxIn: 15, maxOut: 30,
+    price: { '480p': 0.045, '720p': 0.09, '1080p': 0.18 }, aspects: ['16:9', '9:16', '1:1', '4:3', '3:4'] },
+};
+const DEFAULT_MODEL = /wan-?3/i.test(process.env.RECREATE_VIDEO_MODEL || '') ? 'wan3' : 'happy';
+const modelKey = (k) => VIDEO_MODELS[k] ? k : DEFAULT_MODEL;
+const WAN_MODEL = VIDEO_MODELS[modelKey(process.env.RECREATE_MODEL_KEY)].path;   // default, for Daily
+const MAX_IN = VIDEO_MODELS[modelKey(process.env.RECREATE_MODEL_KEY)].maxIn;
+const MAX_OUT = VIDEO_MODELS[modelKey(process.env.RECREATE_MODEL_KEY)].maxOut;
 const VISION_MODEL = process.env.RECREATE_VISION_MODEL || 'gemini-2.5-flash';
 const BUCKET = 'ref-library';
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;         // temp videos are deleted after 6 h
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
-const PRICE_PER_SEC = { '480p': 0.0475, '720p': 0.095, '1080p': 0.19 };
-// Happy Wan bills the seconds of the reference clip (2 to 45, rounded up) as well as the seconds of the new video.
-const wanCost = (resolution, inSec, outSec) => +(PRICE_PER_SEC[resolution] * (Math.min(MAX_IN, Math.max(1, Math.ceil(inSec - 0.05))) + outSec)).toFixed(2);
-const WAN_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
+const wanCost = (resolution, inSec, outSec, model = DEFAULT_MODEL) => +(VIDEO_MODELS[modelKey(model)].price[resolution] *
+  (Math.min(VIDEO_MODELS[modelKey(model)].maxIn, Math.max(1, Math.ceil(inSec - 0.05))) + outSec)).toFixed(2);
+const WAN_ASPECTS = VIDEO_MODELS.happy.aspects;
 
 // Image mode: put your model into a reference photo with an image-edit model (prices per WaveSpeed docs, Oct 2026).
 // images[] order: Image 1 = the reference photo, Image 2.. = your library picks.
@@ -474,6 +481,21 @@ async function listLibrary() {
   libCache = { at: Date.now(), items };
   return items.map((i) => ({ ...i, tags: [...i.tags] }));
 }
+const FACE_PIN = process.env.RECREATE_PIN_FACE || 'img 9039';
+/** The face reference is mandatory and always first (it becomes Image 1). */
+async function ensureFace(urls = []) {
+  try {
+    const lib = await listLibrary();
+    const face = lib.find((i) => i.name === FACE_PIN) || lib.find((i) => i.tags.includes('face'));
+    if (!face) return urls;
+    return [face.url, ...new Set(urls)].filter((u, i, a) => a.indexOf(u) === i);
+  } catch { return urls; }
+}
+async function ensureFaceRefs(refs = []) {
+  const urls = await ensureFace(refs.map((r) => r.url));
+  const face = urls[0];
+  return urls.map((url, i) => (i === 0 && url === face ? { url, role: 'her face and hair' } : refs.find((r) => r.url === url) || { url }));
+}
 async function saveToLibrary({ tags, name, full, thumb }) {
   await ensureBucket();
   const id = randomBytes(5).toString('hex');
@@ -525,6 +547,7 @@ camera angle and camera movement as Video 1; realistic, natural skin, real phone
 IDENTITY LOCK: the reference face image is the complete identity. The finished person must match its face, hair and skin tone exactly.
 Fully override the original person's face, hair colour and skin tone, even when the original looks very different (ethnicity, tone, bone structure).
 Treat it as a full replacement, never a blend. Keep the reference face and hair the strongest visual anchor.
+The face reference image is the ONLY face identity source. The finished woman must be instantly recognisable as that woman, and no feature of the original woman's face may remain.
 Rules: never mention resolution, aspect ratio, fps or duration. Never use negative phrasing
 ("no", "without", "avoid", "don't"); say what you want instead. Output ONLY the prompt text.`;
 
@@ -846,15 +869,16 @@ export function mountRecreate(app) {
     const job = getJob(req, res); if (!job) return;
     const clip = job.edit || job.src;
     if (!clip) return res.status(400).json({ error: 'no video yet' });
-    if (clip.dur > MAX_IN + 0.5) return res.status(400).json({ error: `trim the video to ${MAX_IN} seconds or less first (model limit)` });
     const b = req.body || {};
+    const model = modelKey(b.model); const M = VIDEO_MODELS[model];
+    if (clip.dur > M.maxIn + 0.5) return res.status(400).json({ error: `trim the video to ${M.maxIn} seconds or less first (${M.label} limit)` });
     const prompt = String(b.prompt || '').trim();
     if (!prompt) return res.status(400).json({ error: 'write or auto-generate a prompt first' });
     const refUrls = (Array.isArray(b.refUrls) ? b.refUrls : []).filter((u) => /^https:\/\//.test(u)).slice(0, 10);
     const resolution = ['480p', '720p', '1080p'].includes(b.resolution) ? b.resolution : '720p';
-    const aspect = WAN_ASPECTS.includes(b.aspect_ratio) ? b.aspect_ratio : '9:16';
-    const maxOut = HAPPY ? MAX_OUT : Math.max(2, Math.floor(30 - clip.dur));   // older models cap input + output at 30 s
-    const duration = clamp(Math.round(Number(b.duration) || clip.dur), 2, Math.min(MAX_OUT, maxOut));
+    const aspect = M.aspects.includes(b.aspect_ratio) ? b.aspect_ratio : '9:16';
+    const maxOut = model === 'wan3' ? Math.max(2, Math.floor(30 - clip.dur)) : M.maxOut;
+    const duration = clamp(Math.round(Number(b.duration) || clip.dur), 2, Math.min(M.maxOut, maxOut));
 
     const input = {
       prompt,
@@ -868,15 +892,15 @@ export function mountRecreate(app) {
     const gen = {
       id: randomBytes(6).toString('hex'), status: 'running', url: null, error: null, startedAt: Date.now(),
       prompt, refUrls, sourceToken: clip.token, sourceDur: clip.dur, kind: 'video',
-      params: { resolution, aspect_ratio: aspect, duration, refs: refUrls.length, cost: wanCost(resolution, clip.dur, duration),
+      params: { resolution, aspect_ratio: aspect, duration, refs: refUrls.length, cost: wanCost(resolution, clip.dur, duration, model), model: M.label, modelKey: model,
         ...(b.outfitName ? { outfit: String(b.outfitName).slice(0, 60) } : {}) },
     };
     job.gens.unshift(gen);
     res.json({ genId: gen.id, params: gen.params });
     try {
-      logLine(job, `Happy Wan: ${resolution} ${aspect} ${duration}s, ${refUrls.length} ref image(s)…`);
-      gen.params.cost = (await wavespeedCheck(WAN_MODEL, input)) ?? gen.params.cost;
-      const rawUrl = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
+      logLine(job, `${M.label}: ${resolution} ${aspect} ${duration}s, ${refUrls.length} ref image(s)…`);
+      gen.params.cost = (await wavespeedCheck(M.path, input)) ?? gen.params.cost;
+      const rawUrl = await wavespeedRun(M.path, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });
       logLine(job, 'video ready, removing metadata…');
       await finishGen(job, gen, req, rawUrl);
       // Mandatory: test variants on top of the clean main version.
@@ -940,15 +964,18 @@ export function mountRecreate(app) {
       nj.src = { path: out, token: registerFile(out, nj.id), w: info.w, h: info.h, dur: info.dur };
       nj.status = 'ready';
       logLine(nj, sourcePath ? 'reopened from a past generation' : 'reopened from an old result video');
-      const refUrls = Array.isArray(found?.gen?.refUrls) ? found.gen.refUrls : [];
-      res.json({ jobId: nj.id, prompt: found?.gen?.prompt || String(req.body?.prompt || ''), refUrls, params: found?.gen?.params, reusedResult: !sourcePath });
+      const saved = Array.isArray(found?.gen?.refUrls) ? found.gen.refUrls : [];
+      const refUrls = saved.length ? saved : await ensureFace([]);   // old generations stored no refs
+      res.json({ jobId: nj.id, prompt: found?.gen?.prompt || String(req.body?.prompt || ''), refUrls, params: found?.gen?.params,
+        model: found?.gen?.params?.modelKey || DEFAULT_MODEL, reusedResult: !sourcePath });
     } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); }
   });
 
   // Download a finished result through us (lets the phone save it). Only our own outputs.
   // ---- missed renders: WaveSpeed keeps every result for 7 days, even if this app restarted ----
   const MODEL_LABEL = {
-    [WAN_MODEL]: 'Happy Wan video', 'alibaba/wan-3.0-prime/reference-to-video': 'Wan 3.0 video', 'alibaba/wan-3.0/reference-to-video': 'Wan 3.0 video',
+    ...Object.fromEntries(Object.values(VIDEO_MODELS).map((m) => [m.path, `${m.label} video`])),
+    'alibaba/wan-3.0-prime/reference-to-video': 'Wan 3.0 Prime video',
     ...Object.fromEntries(Object.values(IMAGE_MODELS).map((m) => [m.path, m.label])),
   };
   const wsKey = () => process.env.WAVESPEED_API_KEY || '';
@@ -1080,7 +1107,8 @@ export function mountRecreate(app) {
   });
 
   r.get('/config', (_req, res) => res.json({
-    prices: PRICE_PER_SEC, aspects: WAN_ASPECTS, templates: Object.keys(TEMPLATES),
+    models: Object.fromEntries(Object.entries(VIDEO_MODELS).map(([k, m]) => [k, { label: m.label, maxIn: m.maxIn, maxOut: m.maxOut, price: m.price, aspects: m.aspects }])),
+    defaultModel: DEFAULT_MODEL, templates: Object.keys(TEMPLATES),
     imageModels: Object.fromEntries(Object.entries(IMAGE_MODELS).map(([k, m]) => [k, { label: m.label, max: m.max, aspect: m.aspect, res: m.res, quality: Boolean(m.quality) }])),
     imageAspects: IMG_ASPECTS, gptPrice: GPT_PRICE,
     wavespeed: Boolean(process.env.WAVESPEED_API_KEY), gemini: Boolean(config.gemini.apiKey), drive: driveStatus(),

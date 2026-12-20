@@ -18,7 +18,7 @@ Open it on your phone: `https://<your-app>.up.railway.app/recreate.html`
 4. **Prompt:** pick a template (Face swap, Full body swap, Swap + new outfit, Recreate scene,
    Custom) and tap Auto-write. Gemini looks at your images and the clip and writes a Happy Wan
    prompt that refers to "Image 1" / "Video 1". Edit it if you like.
-5. **Generate:** 720p, output aspect and length (up to 45 s; the clip is billed too),
+5. **Generate:** pick Happy Wan (up to 45 s) or Wan 3.0 (15 s clip, 30 s combined), 720p, output aspect and length,
    audio, optional seed. Live cost estimate. Results save to a list on your phone.
 
 ## Image mode (Recreate an image)
