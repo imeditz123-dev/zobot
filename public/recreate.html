@@ -122,6 +122,7 @@
   .vitem label { margin-top:8px; } .vitem textarea { min-height:0; font-size:16px; }
   .refs { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:8px; } .refs img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:#1a202c; display:block; }
   .refs div { font-size:12px; line-height:1.35; } .refs select { font-size:12px; padding:5px 6px; margin:3px 0; width:100%; } .prompt { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; background:#151a24; border-radius:8px; padding:10px; margin-top:6px; }
+  .ainputs { margin:6px 0; font-size:13px; } .ainputs .refs { margin-top:4px; }
   .varlinks { font-size:12px; line-height:1.5; background:#0e121a; border:1px solid var(--line); border-radius:8px; padding:8px; margin-top:4px; } .varlinks a { margin-left:4px; }
   .vitem h4 { margin:18px 0 2px; font-size:15px; }
   .vitem { background:#0e121a; border:1px solid var(--line); border-radius:12px; padding:10px; margin-top:10px; }
@@ -594,7 +595,7 @@ const setStatus = (id, html, cls='') => { const el=$(id); el.className = 'status
 const unlock = (...ids) => ids.forEach((id) => $(id).classList.remove('locked'));
 
 // ---------- state ----------
-let jobId = null, job = null, pollT = null;
+let jobId = null, job = null, pollT = null, pendingRetry = null;
 let crop = { x:0, y:0, w:1, h:1 }, aspectMode = 'orig', zoom = 1;
 let startT = 0, endT = 0;
 let library = [], selected = JSON.parse(store.get('recreate_sel','[]') || '[]'), roleFilter = 'all';
@@ -692,7 +693,28 @@ function onSourceReady() {
   updateTrim();
   setOutAspectDefault();
   updateDur();
-  loadLibrary();
+  if (pendingRetry) {
+    const r = pendingRetry; pendingRetry = null;
+    loadLibrary().then(() => {
+      selected = library.filter((i) => r.refUrls.includes(i.url)).map((i) => i.file);
+      store.set('recreate_sel', JSON.stringify(selected));
+      $('prompt').value = r.prompt || ''; lastAuto = '';
+      renderGrid(); refreshPrompt();
+    });
+  } else loadLibrary();
+}
+
+async function retryGen(genId) {
+  try {
+    const r = await api('/retry', { genId });
+    pendingRetry = r;
+    setMode('video');
+    resetAll();
+    jobId = r.jobId;
+    $('prompt').value = r.prompt || ''; lastAuto = '';
+    poll();
+    $('c1').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) { alert(e.message); }
 }
 
 function buildAspectChips() {
@@ -2264,11 +2286,14 @@ function resultHtml(g, live) {
       <button data-copy="${g.drive?.link || g.url}">🔗 Copy</button>
       ${!isImg && /\/rf\//.test(g.url || '') ? `<button data-var="${g.url}">🧪 More variants</button>` : ''}
     </div>
+    ${g.prompt || (g.refUrls || []).length ? `<details class="ainputs"><summary>Inputs used</summary>${g.prompt ? `<div class="prompt">${esc(g.prompt)}</div>` : ''}${(g.refUrls || []).length ? `<div class="refs">${g.refUrls.map((u) => `<div><img src="${esc(u)}" alt="" loading="lazy"></div>`).join('')}</div>` : ''}</details>` : ''}
     ${variantsHtml(g.variants)}
+    ${!isImg && g.retryable ? `<div class="links"><button data-retry="${esc(g.id)}">↻ Recreate with these inputs</button></div>` : ''}
     ${live ? `<div class="status">${isImg ? 'iPhone: press and hold the image, then Save to Photos.' : 'iPhone: tap Open, then Share → Save Video to put it in Photos.'}</div>` : ''}</div>`;
 }
 function bindCopy(root) {
   root.querySelectorAll('[data-var]').forEach((b) => b.onclick = () => { setMode('variants'); vSetSource({ url: b.dataset.var }); });
+  root.querySelectorAll('[data-retry]').forEach((b) => b.onclick = () => retryGen(b.dataset.retry));
   bindCopyOnly(root);
 }
 function bindCopyOnly(root) { root.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '✅ Copied'; } catch { prompt('Copy this link', b.dataset.copy); } }); }
@@ -2297,7 +2322,7 @@ function renderGens(j, el, statusId, sig, setSig) {
     if (g.status === 'done' && !savedGenIds.has(g.id)) {
       savedGenIds.add(g.id); store.set('recreate_seen', JSON.stringify([...savedGenIds].slice(-200)));
       const h = JSON.parse(store.get('recreate_history','[]') || '[]');
-      h.unshift({ url:g.url, at:Date.now(), params:g.params, clean:g.clean, drive:g.drive, variants:g.variants, prompt: pendingPrompts[g.id] || '' });
+      h.unshift({ id:g.id, kind:g.kind, url:g.url, at:Date.now(), params:g.params, clean:g.clean, drive:g.drive, variants:g.variants, prompt: g.prompt || pendingPrompts[g.id] || '', refUrls: g.refUrls || [], retryable: Boolean(g.retryable) });
       store.set('recreate_history', JSON.stringify(h.slice(0, 40)));
       setStatus(statusId,'✅ Done! Save it below.','ok');
       renderHistory();

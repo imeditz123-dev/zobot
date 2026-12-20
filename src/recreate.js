@@ -16,7 +16,7 @@
 
 import express from 'express';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
@@ -784,7 +784,8 @@ export function mountRecreate(app) {
       ...(key === 'wan27' && Number.isInteger(b.seed) ? { seed: b.seed } : {}),
     };
     const gen = {
-      id: randomBytes(6).toString('hex'), status: 'running', url: null, error: null, startedAt: Date.now(),
+      id: randomBytes(6).toString('hex'), status: 'running', url: null, error: null, startedAt: Date.now(), kind: 'image',
+      prompt, refUrls,
       params: { kind: 'image', model: M.label, resolution: resolution || '', aspect_ratio: aspect || 'auto', quality: quality || '',
         refs: refUrls.length, cost: imageCost(key, { resolution, quality, nImages: images.length }) },
     };
@@ -809,7 +810,8 @@ export function mountRecreate(app) {
       scene: job.scene && { url: fileUrl(req, job.scene.token), w: job.scene.w, h: job.scene.h },
       src: job.src && { url: fileUrl(req, job.src.token), w: job.src.w, h: job.src.h, dur: job.src.dur },
       edit: job.edit && { url: fileUrl(req, job.edit.token), w: job.edit.w, h: job.edit.h, dur: job.edit.dur, start: job.edit.start, end: job.edit.end },
-      gens: job.gens.map((g) => ({ id: g.id, status: g.status, url: g.url, error: g.error, params: g.params, startedAt: g.startedAt, clean: g.clean, drive: g.drive,
+      gens: job.gens.map((g) => ({ id: g.id, jobId: job.id, status: g.status, url: g.url, error: g.error, params: g.params, startedAt: g.startedAt, clean: g.clean, drive: g.drive,
+        kind: g.kind || (g.params?.kind === 'image' ? 'image' : 'video'), prompt: g.prompt || '', refUrls: g.refUrls || [], retryable: Boolean(g.sourceToken),
         variants: g.variants && { status: g.variants.status, error: g.variants.error,
           ig: (g.variants.ig || []).filter((i) => i.status === 'done').map((i) => ({ url: i.url, drive: i.drive, audience: i.audience, hook: i.hook, caption: i.caption, hashtags: i.hashtags })),
           tt: (g.variants.tt || []).filter((i) => i.status === 'done').map((i) => ({ url: i.url, drive: i.drive, audience: i.audience, hook: i.hook, caption: i.caption, hashtags: i.hashtags })) } })),
@@ -865,6 +867,7 @@ export function mountRecreate(app) {
     };
     const gen = {
       id: randomBytes(6).toString('hex'), status: 'running', url: null, error: null, startedAt: Date.now(),
+      prompt, refUrls, sourceToken: clip.token, sourceDur: clip.dur, kind: 'video',
       params: { resolution, aspect_ratio: aspect, duration, refs: refUrls.length, cost: wanCost(resolution, clip.dur, duration),
         ...(b.outfitName ? { outfit: String(b.outfitName).slice(0, 60) } : {}) },
     };
@@ -897,6 +900,31 @@ export function mountRecreate(app) {
       gen.error = e.message.slice(0, 400);
       logLine(job, `generation failed: ${gen.error}`);
     }
+  });
+
+  // Restart a past video generation: same source clip, refs and prompt, ready to edit.
+  r.post('/retry', async (req, res) => {
+    const genId = String(req.body?.genId || '');
+    let found = null;
+    for (const j of jobs.values()) {
+      const g = j.gens.find((x) => x.id === genId && x.sourceToken);
+      if (g) { found = { job: j, gen: g }; break; }
+    }
+    if (!found) return res.status(404).json({ error: 'that generation expired, make a new video' });
+    const srcFile = files.get(found.gen.sourceToken);
+    if (!srcFile || !existsSync(srcFile.path)) return res.status(410).json({ error: 'its source video expired, paste the link again' });
+    try {
+      const nj = makeJob();
+      nj.kind = 'video';
+      await mkdir(nj.dir, { recursive: true });
+      const out = join(nj.dir, 'src' + (extname(srcFile.path) || '.mp4'));
+      await copyFile(srcFile.path, out);
+      const info = await probe(out);
+      nj.src = { path: out, token: registerFile(out, nj.id), w: info.w, h: info.h, dur: info.dur };
+      nj.status = 'ready';
+      logLine(nj, 'reopened from a past generation');
+      res.json({ jobId: nj.id, prompt: found.gen.prompt || '', refUrls: found.gen.refUrls || [], params: found.gen.params });
+    } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); }
   });
 
   // Download a finished result through us (lets the phone save it). Only our own outputs.
