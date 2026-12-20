@@ -146,7 +146,8 @@
 <body data-mode="landing">
 <div class="topbar">
   <h1>Recreate</h1>
-  <button class="ghost m-work" id="homeBtn">← Home</button>
+  <button class="ghost" id="recentBtn">📚 Recent</button>
+  <button class="ghost m-work" id="homeBtn">🏠 Home</button>
 </div>
 <div class="sub" id="subLine">What do you want to make?</div>
 
@@ -418,6 +419,12 @@
   <div class="hist" id="live"></div>
 </div>
 
+<div class="card m-video">
+  <div class="step">Recent generations</div>
+  <div class="status">Reopen an old prompt, source and photos, change what you want, and make a variant.</div>
+  <button class="wide" id="recentBtn2">📚 Open recent generations</button>
+</div>
+
 <!-- ============ IMAGE 4. GENERATE ============ -->
 <div class="card locked m-image" id="i5">
   <div class="step">4 · Generate image</div>
@@ -466,8 +473,10 @@
 </div>
 
 <!-- ============ HISTORY ============ -->
+<div id="results"></div>
 <div class="card m-work">
-  <div class="step">Results <button class="ghost" id="clearHist">clear</button></div>
+  <div class="step">Recent generations <button class="ghost" id="clearHist">clear</button></div>
+  <div class="status">Open <b>Inputs used</b> to see the prompt and photos, then tap <b>↻ Recreate with these inputs</b> to load them back and change the prompt.</div>
   <button class="wide sec" id="missedBtn" style="margin-top:0">🔎 Find renders I missed (last 7 days)</button>
   <div class="hist" id="missed"></div>
   <div class="hist" id="hist"><div class="status">Your finished videos and images show up here, already cleaned of AI metadata. Save them within 24 hours (links expire, and a redeploy clears them sooner).</div></div>
@@ -704,9 +713,9 @@ function onSourceReady() {
   } else loadLibrary();
 }
 
-async function retryGen(genId) {
+async function retryGen({ genId, url, driveId, prompt, refUrls }) {
   try {
-    const r = await api('/retry', { genId });
+    const r = await api('/retry', { genId, url, driveId, prompt, refUrls });
     pendingRetry = r;
     setMode('video');
     resetAll();
@@ -1403,6 +1412,9 @@ function setMode(m) {
   buildTpl(); renderGrid(); refreshPrompt();
   window.scrollTo(0, 0);
 }
+const openRecent = () => { renderHistory(); $('results').scrollIntoView({ behavior: 'smooth' }); };
+$('recentBtn').onclick = openRecent;
+$('recentBtn2').onclick = openRecent;
 $('goVideo').onclick = () => setMode('video');
 $('goImage').onclick = () => setMode('image');
 $('goShop').onclick = () => setMode('shop');
@@ -2286,14 +2298,17 @@ function resultHtml(g, live) {
       <button data-copy="${g.drive?.link || g.url}">🔗 Copy</button>
       ${!isImg && /\/rf\//.test(g.url || '') ? `<button data-var="${g.url}">🧪 More variants</button>` : ''}
     </div>
-    ${g.prompt || (g.refUrls || []).length ? `<details class="ainputs"><summary>Inputs used</summary>${g.prompt ? `<div class="prompt">${esc(g.prompt)}</div>` : ''}${(g.refUrls || []).length ? `<div class="refs">${g.refUrls.map((u) => `<div><img src="${esc(u)}" alt="" loading="lazy"></div>`).join('')}</div>` : ''}</details>` : ''}
+    ${g.prompt || (g.refUrls || []).length ? `<details class="ainputs" open><summary>Inputs used</summary>${g.prompt ? `<div class="prompt">${esc(g.prompt)}</div>` : ''}${(g.refUrls || []).length ? `<div class="refs">${g.refUrls.map((u) => `<div><img src="${esc(u)}" alt="" loading="lazy"></div>`).join('')}</div>` : ''}</details>` : ''}
     ${variantsHtml(g.variants)}
-    ${!isImg && g.retryable ? `<div class="links"><button data-retry="${esc(g.id)}">↻ Recreate with these inputs</button></div>` : ''}
+    ${!isImg && (g.retryable || g.url) ? `<div class="links"><button data-retry="${esc(g.id || '')}" data-retry-url="${esc(g.url || '')}">↻ ${g.retryable ? 'Recreate with these inputs' : 'Recreate from this old video'}</button></div>${!g.retryable ? '<div class="status warn">Old generation: it reuses this finished video as the source. Reference photos may be empty.</div>' : ''}` : ''}
     ${live ? `<div class="status">${isImg ? 'iPhone: press and hold the image, then Save to Photos.' : 'iPhone: tap Open, then Share → Save Video to put it in Photos.'}</div>` : ''}</div>`;
 }
 function bindCopy(root) {
   root.querySelectorAll('[data-var]').forEach((b) => b.onclick = () => { setMode('variants'); vSetSource({ url: b.dataset.var }); });
-  root.querySelectorAll('[data-retry]').forEach((b) => b.onclick = () => retryGen(b.dataset.retry));
+  root.querySelectorAll('[data-retry]').forEach((b) => b.onclick = () => {
+    const h = JSON.parse(store.get('recreate_history', '[]') || '[]').find((x) => (b.dataset.retry && x.id === b.dataset.retry) || x.url === b.dataset.retryUrl) || {};
+    retryGen({ genId: b.dataset.retry, url: b.dataset.retryUrl, driveId: h.drive?.id, prompt: h.prompt, refUrls: h.refUrls || [] });
+  });
   bindCopyOnly(root);
 }
 function bindCopyOnly(root) { root.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '✅ Copied'; } catch { prompt('Copy this link', b.dataset.copy); } }); }
@@ -2324,7 +2339,7 @@ function renderGens(j, el, statusId, sig, setSig) {
       const h = JSON.parse(store.get('recreate_history','[]') || '[]');
       h.unshift({ id:g.id, kind:g.kind, url:g.url, at:Date.now(), params:g.params, clean:g.clean, drive:g.drive, variants:g.variants, prompt: g.prompt || pendingPrompts[g.id] || '', refUrls: g.refUrls || [], retryable: Boolean(g.retryable) });
       store.set('recreate_history', JSON.stringify(h.slice(0, 40)));
-      setStatus(statusId,'✅ Done! Save it below.','ok');
+      setStatus(statusId,'✅ Done! It is in Recent generations below.','ok');
       renderHistory();
     }
     if (g.status === 'error' && !savedGenIds.has(g.id)) { savedGenIds.add(g.id); setStatus(statusId,'Generation failed. See the error above.','err'); }

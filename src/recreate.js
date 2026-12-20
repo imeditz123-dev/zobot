@@ -904,26 +904,44 @@ export function mountRecreate(app) {
 
   // Restart a past video generation: same source clip, refs and prompt, ready to edit.
   r.post('/retry', async (req, res) => {
-    const genId = String(req.body?.genId || '');
+    const genId = String(req.body?.genId || ''), giveUrl = String(req.body?.url || '');
     let found = null;
     for (const j of jobs.values()) {
-      const g = j.gens.find((x) => x.id === genId && x.sourceToken);
+      const g = j.gens.find((x) => x.id === genId);
       if (g) { found = { job: j, gen: g }; break; }
     }
-    if (!found) return res.status(404).json({ error: 'that generation expired, make a new video' });
-    const srcFile = files.get(found.gen.sourceToken);
-    if (!srcFile || !existsSync(srcFile.path)) return res.status(410).json({ error: 'its source video expired, paste the link again' });
+    let sourcePath = '';
+    const tok = (giveUrl.match(/\/rf\/([a-f0-9]+\.\w+)/) || [])[1];
+    if (found?.gen?.sourceToken) {
+      const f = files.get(found.gen.sourceToken);
+      if (f && existsSync(f.path)) sourcePath = f.path;
+    }
+    if (!sourcePath && tok) {
+      const f = files.get(tok);
+      if (f && existsSync(f.path)) sourcePath = f.path;
+    }
+    const remote = found?.gen?.url || giveUrl;
+    const driveId = found?.gen?.drive?.id || String(req.body?.driveId || '');
     try {
       const nj = makeJob();
       nj.kind = 'video';
       await mkdir(nj.dir, { recursive: true });
-      const out = join(nj.dir, 'src' + (extname(srcFile.path) || '.mp4'));
-      await copyFile(srcFile.path, out);
+      const out = join(nj.dir, 'src.mp4');
+      if (sourcePath) await copyFile(sourcePath, out);
+      else {
+        // Older generations have no stored source: reuse their finished video instead.
+        const u = driveId ? `https://drive.google.com/uc?id=${encodeURIComponent(driveId)}&export=download` : remote;
+        if (!/^https?:\/\//.test(u || '')) return res.status(410).json({ error: 'that generation expired, paste the video link again' });
+        const up = await fetch(u);
+        if (!up.ok) return res.status(410).json({ error: `could not load that old video (HTTP ${up.status})` });
+        await pipeline(Readable.fromWeb(up.body), createWriteStream(out));
+      }
       const info = await probe(out);
       nj.src = { path: out, token: registerFile(out, nj.id), w: info.w, h: info.h, dur: info.dur };
       nj.status = 'ready';
-      logLine(nj, 'reopened from a past generation');
-      res.json({ jobId: nj.id, prompt: found.gen.prompt || '', refUrls: found.gen.refUrls || [], params: found.gen.params });
+      logLine(nj, sourcePath ? 'reopened from a past generation' : 'reopened from an old result video');
+      const refUrls = Array.isArray(found?.gen?.refUrls) ? found.gen.refUrls : [];
+      res.json({ jobId: nj.id, prompt: found?.gen?.prompt || String(req.body?.prompt || ''), refUrls, params: found?.gen?.params, reusedResult: !sourcePath });
     } catch (e) { res.status(500).json({ error: e.message.slice(0, 300) }); }
   });
 
