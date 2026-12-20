@@ -567,7 +567,7 @@ const fmt = (s) => (Math.max(0, s || 0)).toFixed(1) + 's';
 let WAN_ASPECTS = ['9:16','1:1','16:9','4:3','3:4'];
 let PRICES = { '480p':0.0475, '720p':0.095, '1080p':0.19 };
 let MAX_IN = 45, MAX_OUT = 45;
-let vModels = {}, vModel = store.get('recreate_model', 'happy');
+let vModels = {}, vModel = store.get('recreate_model2', 'wan3');
 // Wan bills the seconds of the original clip and the seconds of the new video.
 const wanPrice = (r, inSec, outSec = Math.max(2, Math.min(MAX_OUT, Math.round(inSec)))) => PRICES[r] * (Math.min(MAX_IN, Math.max(1, Math.ceil(inSec - 0.05))) + outSec);
 const TEMPLATES = [
@@ -1256,7 +1256,7 @@ function buildModelChips() {
 function applyModel(key) {
   const M = vModels[key]; if (!M) return;
   vModel = key; PRICES = M.price; MAX_IN = M.maxIn; MAX_OUT = M.maxOut; WAN_ASPECTS = M.aspects;
-  store.set('recreate_model', key);
+  store.set('recreate_model2', key);
   if (!WAN_ASPECTS.includes(outAspect) && job?.src) setOutAspectDefault();
   buildModelChips(); buildAspectChips(); buildOutAsp();
   if (job?.src) { updateTrim(); updateDur(); }

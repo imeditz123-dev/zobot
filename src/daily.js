@@ -242,7 +242,7 @@ function dropState(d) {
   return { id: d.id, pickId: d.pickId, url: d.url, status: d.status, step: d.step, error: d.error, startedAt: d.startedAt,
     summary: d.summary, hasGuy: d.hasGuy, twist: d.twist, edit: d.twist?.edit || '', twistWhy: d.twistWhy, brain: d.brain, texts: d.texts || [], reply: d.reply || '', asks: d.asks || [],
     refs: (d.usedRefs || inp?.refs || []).map((r) => ({ id: r.n ? r.id : '', photo: r.photo || (r.n ? r.id : ''), role: r.role || '', name: r.name, use: r.use, thumb: r.thumb })), prompt: d.prompt || inp?.prompt || '',
-    estimate: d.clip ? wanCost(d.resolution, d.clip.dur, d.duration) : null, resolution: d.resolution, removeText: Boolean(d.removeText),
+    estimate: d.clip ? wanCost(d.resolution, d.clip.dur, d.duration, 'happy') : null, resolution: d.resolution, removeText: Boolean(d.removeText),
     useRefs: d.useRefs !== false, garments: d.garments || null, notice: d.notice || '', cut: d.cut || null,
     src: d.job?.src ? { url: `/rf/${d.job.src.token}`, w: d.job.src.w, h: d.job.src.h, dur: d.job.src.dur } : null, clip: d.clip ? { url: `/rf/${d.clip.token}`, dur: d.clip.dur } : null, outfit: d.outfit, cost: d.cost, video: d.video, drive: d.drive, igZip: d.igZip, ttZip: d.ttZip, igDrive: d.igDrive, ttDrive: d.ttDrive,
     items: (d.job?.variants?.items || []).map(({ look, ...it }) => it) };
@@ -352,7 +352,7 @@ async function renderDrop(d, req) {
       resolution: d.resolution, aspect_ratio: '9:16', duration, generate_audio: true, enable_prompt_expansion: false,
     };
     step('checking the price and your WaveSpeed credits');
-    d.cost = (await wavespeedCheck(WAN_MODEL, input)) ?? wanCost(d.resolution, clip.dur, duration);
+    d.cost = (await wavespeedCheck(WAN_MODEL, input)) ?? wanCost(d.resolution, clip.dur, duration, 'happy');
 
     step(`rendering on Happy Wan (${duration}s, $${d.cost.toFixed(2)})`);
     const rawUrl = await wavespeedRun(WAN_MODEL, input, { pollMs: 4000, timeoutMs: 20 * 60 * 1000 });

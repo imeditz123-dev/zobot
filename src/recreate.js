@@ -41,11 +41,11 @@ export const VIDEO_MODELS = {
   wan3: { path: 'alibaba/wan-3.0/reference-to-video', label: 'Wan 3.0', maxIn: 15, maxOut: 30,
     price: { '480p': 0.045, '720p': 0.09, '1080p': 0.18 }, aspects: ['16:9', '9:16', '1:1', '4:3', '3:4'] },
 };
-const DEFAULT_MODEL = /wan-?3/i.test(process.env.RECREATE_VIDEO_MODEL || '') ? 'wan3' : 'happy';
+const DEFAULT_MODEL = VIDEO_MODELS[process.env.RECREATE_MODEL_KEY] ? process.env.RECREATE_MODEL_KEY : 'wan3';
 const modelKey = (k) => VIDEO_MODELS[k] ? k : DEFAULT_MODEL;
-const WAN_MODEL = VIDEO_MODELS[modelKey(process.env.RECREATE_MODEL_KEY)].path;   // default, for Daily
-const MAX_IN = VIDEO_MODELS[modelKey(process.env.RECREATE_MODEL_KEY)].maxIn;
-const MAX_OUT = VIDEO_MODELS[modelKey(process.env.RECREATE_MODEL_KEY)].maxOut;
+const WAN_MODEL = process.env.RECREATE_VIDEO_MODEL || VIDEO_MODELS.happy.path;   // Daily keeps Happy Wan
+const MAX_IN = VIDEO_MODELS.happy.maxIn;
+const MAX_OUT = VIDEO_MODELS.happy.maxOut;
 const VISION_MODEL = process.env.RECREATE_VISION_MODEL || 'gemini-2.5-flash';
 const BUCKET = 'ref-library';
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;         // temp videos are deleted after 6 h
