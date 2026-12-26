@@ -50,6 +50,15 @@ export const config = {
   pollIntervalSeconds: Number(process.env.POLL_INTERVAL_SECONDS || 45),
   // Max chats processed per cycle (newest-first). Keeps cycles fast with thousands of fans.
   pollMaxChats: Number(process.env.POLL_MAX_CHATS || 400),
+  // Stacked bot (separate male persona, its own tables and dashboard page).
+  stacked: {
+    apiKey: process.env.STACKED_API_KEY || '',
+    creatorId: process.env.STACKED_CREATOR_USER_ID || '',
+    baseUrl: process.env.STACKED_BASE_URL || 'https://api.stacked.com/external-service/v1',
+    enabled: /^(1|true|yes)$/i.test(process.env.STACKED_ENABLED || ''),
+    pollSeconds: Number(process.env.STACKED_POLL_SECONDS || 45),
+    maxChats: Number(process.env.STACKED_MAX_CHATS || 300),
+  },
   dashboard: {
     port: Number(process.env.PORT || 3000),
     password: process.env.DASHBOARD_PASSWORD || '',

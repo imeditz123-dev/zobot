@@ -1,6 +1,6 @@
 # Fanvue AI Chatbot
 
-An autonomous AI chatter for Fanvue. It reads your DMs, replies in **your** voice (trained on your
+An autonomous AI chatter for Fanvue. A second, separate Stacked bot runs at /stacked.html (see STACKED.md). It reads your DMs, replies in **your** voice (trained on your
 past chats), remembers every fan, and drip-sells PPV "storylines" step-by-step — relationship first,
 sales only when a fan is genuinely warm. Comes with a **live web dashboard**.
 

@@ -19,6 +19,7 @@ import { mountShop } from './shop.js';
 import { mountVariants } from './variants.js';
 import { mountDaily } from './daily.js';
 import { mountInsta } from './insta.js';
+import { mountStacked } from './stacked-server.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -54,6 +55,7 @@ mountShop(app);
 mountVariants(app);
 mountDaily(app);
 mountInsta(app);
+mountStacked(app);
 
 // --- Fanvue OAuth: connect button -> Fanvue -> callback ---
 app.get('/api/oauth/login', (req, res) => {
@@ -317,6 +319,11 @@ bus.on('db:fan', (f) => broadcast('fan', f));
 
 // Live bot activity (reading / typing countdowns) -> browser.
 bus.on('activity', (a) => broadcast('activity', a));
+
+// Stacked bot stream (separate page).
+bus.on('stacked:message', (m) => broadcast('stacked:message', m));
+bus.on('stacked:fan', (f) => broadcast('stacked:fan', f));
+bus.on('stacked:activity', (a) => broadcast('stacked:activity', a));
 
 export function startDashboard() {
   app.listen(config.dashboard.port, () =>

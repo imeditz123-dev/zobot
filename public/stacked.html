@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stacked bot</title>
+<style>
+  :root{--bg:#0b0d12;--card:#151922;--line:#242a36;--txt:#e8ecf3;--mut:#8b93a4;--acc:#b388ff;--ok:#57d38c;--err:#ff6b6b}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto}
+  header{position:sticky;top:0;background:#0b0d12ee;border-bottom:1px solid var(--line);padding:12px;display:flex;gap:10px;align-items:center;z-index:5}
+  header h1{font-size:17px;margin:0;flex:1} .pill{font-size:12px;padding:3px 8px;border-radius:99px;background:#222938;color:var(--mut)}
+  .wrap{max-width:1050px;margin:0 auto;padding:12px;display:grid;gap:12px;grid-template-columns:1fr 1fr}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+  .card h2{font-size:14px;margin:0 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+  label{display:block;font-size:12px;color:var(--mut);margin-top:8px}
+  input,textarea,select,button{font:inherit;width:100%;background:#0e121a;color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:9px}
+  button{cursor:pointer;width:auto;padding:7px 11px} button.primary{background:var(--acc);color:#12071e;border:0;font-weight:700}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .feed{max-height:55vh;overflow:auto;display:flex;flex-direction:column;gap:6px}
+  .m{border:1px solid var(--line);border-radius:9px;padding:7px 9px;font-size:13px} .m.fan{border-color:#2d4a6b} .m.bot{border-color:#3d6b50} .m.creator{border-color:#7a5a22}
+  .fan{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding:8px 0;font-size:13px;cursor:pointer}
+  .fan:last-child{border:0} .mut{color:var(--mut);font-size:12px} .ok{color:var(--ok)} .err{color:var(--err)}
+  @media(max-width:760px){.wrap{grid-template-columns:1fr}}
+</style></head><body>
+<header><h1>🟣 Stacked bot</h1><span class="pill" id="status">checking…</span>
+  <a href="/" class="pill">Zoe dashboard</a><button id="passBtn">Password</button></header>
+<main class="wrap">
+  <section class="card"><h2>Live</h2><div class="row"><span class="mut" id="feedNote">messages appear here</span></div><div class="feed" id="feed"></div></section>
+  <section class="card"><h2>Settings</h2>
+    <label>Bot name<input id="s_bot_name"></label>
+    <label>Master switch<select id="s_master"><option value="false">OFF</option><option value="true">ON</option></select></label>
+    <label>Deployment<select id="s_mode"><option value="whitelist">Whitelist only</option><option value="all">All fans</option></select></label>
+    <label>Persona<textarea id="s_persona" rows="5"></textarea></label>
+    <label>Facts<textarea id="s_facts" rows="5"></textarea></label>
+    <div class="row" style="margin-top:10px"><button class="primary" id="saveSettings">Save</button><span class="mut" id="saveNote"></span></div>
+    <h2 style="margin-top:16px">Test chat</h2>
+    <textarea id="testMsg" rows="2" placeholder="what would a fan say"></textarea>
+    <div class="row" style="margin-top:6px"><button id="testBtn">Test reply</button></div><div id="testOut" class="mut" style="margin-top:8px"></div>
+  </section>
+  <section class="card"><h2>Fans</h2><div id="fans"></div></section>
+  <section class="card"><h2>Chat</h2><div class="mut" id="who">pick a fan</div><div class="feed" id="chat"></div>
+    <label>Memory name<input id="f_name"></label><label>Bot enabled<select id="f_on"><option value="true">on</option><option value="false">off</option></select></label>
+    <label>Interests<textarea id="f_interests" rows="2"></textarea></label><label>Summary<textarea id="f_summary" rows="3"></textarea></label>
+    <label>Facts<textarea id="f_facts" rows="3"></textarea></label>
+    <div class="row" style="margin-top:8px"><button class="primary" id="saveFan">Save fan</button></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const store = { get: (k) => localStorage.getItem(k) || '', set: (k, v) => localStorage.setItem(k, v) };
+let pass = new URLSearchParams(location.search).get('pass') || store.get('dashPass') || '';
+$('passBtn').onclick = () => { pass = prompt('Dashboard password', pass) || ''; store.set('dashPass', pass); boot(); };
+async function api(path, opt = {}) {
+  const r = await fetch('/api/stacked' + path, { method: opt.method || (opt.body ? 'POST' : 'GET'),
+    headers: { 'Content-Type': 'application/json', 'x-dash-pass': pass }, body: opt.body ? JSON.stringify(opt.body) : undefined });
+  if (r.status === 401) throw new Error('wrong password');
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+async function boot() {
+  try {
+    const s = await api('/status'); $('status').textContent = s.connected ? `connected ${s.who?.type || ''}` : (s.error || (s.hasKey ? 'not connected' : 'no API key'));
+    $('status').className = 'pill ' + (s.connected ? 'ok' : 'err');
+    const c = await api('/settings');
+    for (const k of ['bot_name','persona','facts']) $('s_' + k).value = c[k] || '';
+    $('s_master').value = String(Boolean(c.master_enabled)); $('s_mode').value = c.deployment_mode;
+    loadFans();
+  } catch (e) { $('status').textContent = e.message; $('status').className = 'pill err'; }
+}
+async function loadFans() {
+  const list = await api('/inbox');
+  $('fans').innerHTML = list.map((f) => `<div class="fan" data-u="${f.uuid}"><div><b>${esc(f.known_name || f.display_name || 'fan')}</b><div class="mut">${esc(f.last?.content || '')}</div></div><span class="mut">${f.bot_enabled ? 'on' : 'off'}</span></div>`).join('') || '<div class="mut">none yet</div>';
+  $('fans').querySelectorAll('[data-u]').forEach((el) => el.onclick = () => openFan(el.dataset.u));
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let current = null;
+async function openFan(uuid) {
+  const f = (await api('/fans')).find((x) => x.uuid === uuid); if (!f) return;
+  current = uuid; $('who').textContent = f.known_name || f.display_name || uuid;
+  $('f_name').value = f.known_name || ''; $('f_on').value = String(Boolean(f.bot_enabled));
+  $('f_interests').value = f.interests || ''; $('f_summary').value = f.summary || ''; $('f_facts').value = f.key_facts || '';
+  const msgs = await api('/fans/' + encodeURIComponent(uuid) + '/messages');
+  $('chat').innerHTML = msgs.map((m) => `<div class="m ${m.role === 'fan' ? 'fan' : m.role === 'creator' ? 'creator' : 'bot'}">${esc(m.content)}</div>`).join('');
+  $('chat').scrollTop = 1e9;
+}
+$('saveSettings').onclick = async () => {
+  try { await api('/settings', { method: 'PUT', body: { bot_name: $('s_bot_name').value, master_enabled: $('s_master').value === 'true', deployment_mode: $('s_mode').value, persona: $('s_persona').value, facts: $('s_facts').value } }); $('saveNote').textContent = 'saved'; }
+  catch (e) { $('saveNote').textContent = e.message; }
+};
+$('testBtn').onclick = async () => {
+  $('testOut').textContent = 'thinking…';
+  try { const d = await api('/test', { body: { message: $('testMsg').value } }); $('testOut').innerHTML = (d.messages || []).map(esc).join('<br>'); }
+  catch (e) { $('testOut').textContent = e.message; }
+};
+$('saveFan').onclick = async () => {
+  if (!current) return;
+  try { await api('/fans/' + encodeURIComponent(current), { method: 'PUT', body: { known_name: $('f_name').value, bot_enabled: $('f_on').value === 'true', interests: $('f_interests').value, summary: $('f_summary').value, key_facts: $('f_facts').value } }); loadFans(); }
+  catch (e) { alert(e.message); }
+};
+const es = new EventSource('/api/stream' + (pass ? '?pass=' + encodeURIComponent(pass) : ''));
+for (const ev of ['stacked:message','stacked:fan','stacked:activity']) es.addEventListener(ev, (e) => {
+  const d = JSON.parse(e.data);
+  if (ev === 'stacked:message') {
+    const el = document.createElement('div'); el.className = 'm ' + (d.role === 'fan' ? 'fan' : 'bot');
+    el.textContent = `${d.fan_uuid.slice(0, 6)} · ${d.content || ''}`; $('feed').append(el); $('feed').scrollTop = 1e9;
+    if (d.fan_uuid === current) openFan(current);
+  }
+  if (ev === 'stacked:fan') loadFans();
+  if (ev === 'stacked:activity') $('feedNote').textContent = d.phase === 'idle' ? 'messages appear here' : `${d.phase} ${d.seconds ? d.seconds + 's' : ''}`;
+});
+boot();
+</script></body></html>

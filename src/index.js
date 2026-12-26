@@ -1,4 +1,5 @@
 import { runCycle } from './loop.js';
+import { runCycle as runStackedCycle } from './stacked-loop.js';
 import { startDashboard } from './server.js';
 import { config } from './config.js';
 import { health } from './health.js';
@@ -35,3 +36,18 @@ async function tick() {
 
 await tick();
 setInterval(tick, config.pollIntervalSeconds * 1000);
+
+// Stacked: separate persona, separate tables, own loop.
+if (config.stacked.enabled && config.stacked.apiKey) {
+  let stackedRunning = false;
+  const stackedTick = async () => {
+    if (stackedRunning) return;
+    stackedRunning = true;
+    try { await runStackedCycle(); }
+    catch (e) { console.error('[stacked] cycle failed:', e.message); }
+    finally { stackedRunning = false; }
+  };
+  console.log(`🟣 Stacked bot starting on /stacked.html (poll ${config.stacked.pollSeconds}s)`);
+  stackedTick();
+  setInterval(stackedTick, config.stacked.pollSeconds * 1000);
+}
