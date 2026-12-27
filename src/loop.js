@@ -61,7 +61,7 @@ export async function runCycle() {
         if (botLive && fan) {
           // SPEED: only spend a reply cycle on chats with something to do —
           // a new fan message, OR a brand-new (bot-enabled) fan still owed an opener.
-          const fanSaidLast = chat.lastMessage?.senderUuid === uuid;
+          const fanSaidLast = senderUuid(chat.lastMessage) === uuid;
           const hasNew = chat.unreadMessagesCount > 0 || chat.isRead === false || fanSaidLast;
           const needsOpener = settings.opener_enabled && fan.bot_enabled && !fan.opener_sent && !fanSaidLast;
           if (hasNew || needsOpener) startReply(uuid, chat, settings);

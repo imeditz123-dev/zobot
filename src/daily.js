@@ -693,9 +693,8 @@ export function mountDaily(app) {
   });
 
   app.use('/api/daily', r);
-  // only the live server sends the 12:00 push (a local test server must not double-send)
-  if (process.env.RAILWAY_ENVIRONMENT || process.env.DAILY_PUSH === '1')
-    setInterval(() => tick().catch((e) => console.warn(`[daily] ${e.message}`)), 60 * 1000).unref();
+  // No automatic daily search: picks are only created when she taps Find / Ask AI.
+  // (The free TikTok scrolling still warms the candidate pool in the background.)
 }
 
 export const _forTests = { dailyPrompt, cleanPick, today, nowHM, addMinutes };
